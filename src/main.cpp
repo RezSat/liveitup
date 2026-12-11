@@ -148,7 +148,7 @@ void policy() {
     const bool allowed = !app.locked && !app.displayOff && !app.suspended && desktopVisible() &&
         !saver && (!onBattery || app.allowBattery);
     if (!allowed) {
-        if (app.player) releasePlayer();
+        if (app.player || app.wallpaper) releasePlayer();
         return;
     }
     if (app.player && IsWindow(app.wallpaper) && IsWindow(app.worker)) return;
@@ -181,6 +181,7 @@ void startJob(std::wstring url, fs::path local = {}) {
     app.cancel = false;
     app.jobError.clear();
     app.busy = true;
+    SetWindowLongPtrW(app.bar,GWL_STYLE,GetWindowLongPtrW(app.bar,GWL_STYLE)|PBS_MARQUEE);
     SendMessageW(app.bar, PBM_SETPOS, 0, 0);
     SendMessageW(app.bar, PBM_SETMARQUEE, TRUE, 40);
     status(local.empty() ? L"Finding video on Pinterest..." : L"Importing local video...");
@@ -264,8 +265,9 @@ void command(int id) {
         save(L"Active",p.filename().wstring());
         refresh(p);
         status(L"Selected. Animation runs only on an eligible visible desktop.");
-        ShowWindow(app.window,SW_HIDE);
-        policy();
+        if (app.tray) ShowWindow(app.window,SW_HIDE);
+        else ShowWindow(app.window,SW_MINIMIZE);
+        try { policy(); } catch (const std::exception& e) { failed(e); }
         break;
     }
     case Rotate: {
@@ -374,6 +376,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             if (app.job.joinable()) app.job.join();
             app.busy=false;
             SendMessageW(app.bar,PBM_SETMARQUEE,FALSE,0);
+            SetWindowLongPtrW(app.bar,GWL_STYLE,GetWindowLongPtrW(app.bar,GWL_STYLE)&~PBS_MARQUEE);
             SendMessageW(app.bar,PBM_SETPOS,app.jobError.empty()?100:0,0);
             for (int id : {Download,Import,Remove}) EnableWindow(GetDlgItem(hwnd,id),TRUE);
             refresh();
@@ -410,7 +413,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
                     app.displayOff=state==0;
                 }
             }
-            policy();
+            try { policy(); } catch (const std::exception& e) { failed(e); }
             return TRUE;
         case WM_DISPLAYCHANGE: releasePlayer(); return 0;
         case WM_CLOSE: if(app.tray) ShowWindow(hwnd,SW_HIDE); else quit(); return 0;
@@ -455,7 +458,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int) {
         fs::create_directories(app.folder);
         app.settings=app.folder/L"settings.ini";
         for(const auto& p:fs::directory_iterator(app.folder))
-            if(p.is_regular_file() && p.path().extension()==L".part") {
+            if(p.is_regular_file() && !p.is_symlink() && p.path().extension()==L".part" &&
+               p.path().filename().wstring().rfind(L"Wallpaper-",0)==0) {
                 std::error_code ec; fs::remove(p.path(),ec);
             }
         auto saved=fs::path(setting(L"Active"));
