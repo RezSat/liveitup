@@ -36,3 +36,16 @@ Parser tests cover escaped MP4 URLs, duplicates, invalid domains, HTTP, port che
 ## License
 
 MIT.
+
+
+## Processes and launch at startup
+
+Open Processes from the main window or tray menu. Inspect Dell agents, ChatGPT desktop or Claude desktop to see currently matched processes, working sets and private commit. The sums are estimates, not a promise of recovered physical memory.
+
+Stop Dell utilities requests administrator permission only for that operation. It stops SupportAssistAgent and DellTechHub without changing service startup types, then terminates only known Dell instrumentation, analytics, data manager, Core Services and UCA agents under Dell's Program Files directories. Dell driver updates, Free Fall Data Protection, and unrelated services are not targeted. Dell diagnostics and management tools may be temporarily unavailable, and agents may restart. Restart the services or reboot to restore their normal behavior.
+
+ChatGPT and Claude cleanup matches the known Microsoft Store package family in the current Windows session, not browser tabs or generic WebView processes. Each action previews the matching processes and requires confirmation before closing them. Unsaved app work may be lost; apps may restart. Non-Store installations without the known package identity are not targeted.
+
+Settings > Launch at startup (also available from the tray) adds or removes a current-user Windows Run entry. On sign-in LiveItUp starts in the tray, retaining the selected wallpaper and power policy. Startup is opt-in. Moving the portable executable requires re-enabling the option from its new location. No process monitoring or automatic cleanup runs in the background.
+
+The experimental low-memory renderers remain opt-in via command-line flags; the GPU renderer is still the default. See docs/benchmarks.md for measured limitations.
