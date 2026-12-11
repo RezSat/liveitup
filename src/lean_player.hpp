@@ -17,6 +17,21 @@ class LeanPlayer {
     unsigned interval_{33};
     std::vector<uint32_t> pixels_;
     unsigned lastRotation_{};
+    void updateFormat() {
+        ComPtr<IMFMediaType> actual;
+        check(reader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &actual));
+        GUID subtype{};
+        check(actual->GetGUID(MF_MT_SUBTYPE,&subtype));
+        if(subtype!=MFVideoFormat_RGB32) throw std::runtime_error("Unexpected decoded pixel format");
+        check(MFGetAttributeSize(actual.Get(), MF_MT_FRAME_SIZE, &w_, &h_));
+        if (!w_ || !h_ || w_ > 3840 || h_ > 3840) throw std::runtime_error("Unsupported video dimensions in low-memory mode");
+        UINT32 stride{};
+        if (SUCCEEDED(actual->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride))) stride_ = static_cast<LONG>(stride);
+        else check(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, w_, &stride_));
+        UINT32 num{}, den{};
+        if (SUCCEEDED(MFGetAttributeRatio(actual.Get(), MF_MT_FRAME_RATE, &num, &den)) && num && den)
+            interval_ = static_cast<unsigned>(std::clamp(1000.0 * den / num, 16.0, 200.0));
+    }
     void rewind() {
         PROPVARIANT pos{};
         pos.vt = VT_I8;
@@ -96,16 +111,7 @@ public:
         check(requested->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
         check(requested->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32));
         check(reader_->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, requested.Get()));
-        ComPtr<IMFMediaType> actual;
-        check(reader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &actual));
-        check(MFGetAttributeSize(actual.Get(), MF_MT_FRAME_SIZE, &w_, &h_));
-        if (!w_ || !h_ || w_ > 3840 || h_ > 3840) throw std::runtime_error("Unsupported video dimensions in low-memory mode");
-        UINT32 stride{};
-        if (SUCCEEDED(actual->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride))) stride_ = static_cast<LONG>(stride);
-        else check(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, w_, &stride_));
-        UINT32 num{}, den{};
-        if (SUCCEEDED(MFGetAttributeRatio(actual.Get(), MF_MT_FRAME_RATE, &num, &den)) && num && den)
-            interval_ = static_cast<unsigned>(std::clamp(1000.0 * den / num, 16.0, 200.0));
+        updateFormat();
         next_ = GetTickCount64();
     }
     void setPaused(bool paused) {
@@ -124,7 +130,7 @@ public:
         ComPtr<IMFSample> sample;
         check(reader_->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, &stamp, &sample));
         if (flags & MF_SOURCE_READERF_ERROR) throw std::runtime_error("Video decoding failed");
-        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) throw std::runtime_error("Video dimensions changed");
+        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) updateFormat();
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return Result::End;
         if (!sample) return Result::Skip;
         ComPtr<IMFMediaBuffer> buffer;
