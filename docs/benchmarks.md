@@ -33,3 +33,14 @@ The owner confirmed the pin had accidentally been private and made it public. Re
 - With the active selection saved but playback paused, process working set was 18194432 bytes and private memory 4448256 bytes (single snapshot).
 
 Result: public pin download, byte integrity, file metadata, storage reporting and active selection passed. Desktop rendering, rotation and active playback power measurement remain outstanding.
+
+## 0.1.1 release candidate: desktop playback retest
+
+Device: same Dell Latitude 5400, 1366 × 768 screen, connected to AC power. Benchmark source remains 736 × 414 at 30 FPS. Public pin exposes only one progressive MP4; its HLS master lists a maximum resolution of 736 × 414. No higher-resolution source was obtained. Sharpening improves perceived edges but cannot restore source detail.
+
+- Build 48795761922: compilation, parser test and package passed. Executable: 410624 bytes; published ZIP: 208398 bytes.
+- Upgraded existing portable executable after ZIP checksum and self-test passed; preserved library.
+- Captured actual wallpaper from desktop. Over 11.75 seconds (more than two source video durations), 12/12 sampled exposed-region image hashes differed and all 12 wallpaper window handles were identical. This does not establish frame-perfect or gapless looping.
+- Opened a new 420 × 260 Notepad window. Notepad had foreground focus for 7/7 samples; exposed desktop region changed in all 7 samples and the wallpaper HWND remained unchanged. Inspected screenshot showing Notepad over the animated wallpaper.
+- Active playback snapshot: working set 110755840 bytes, private memory 84074496 bytes. Process CPU time increased 1.41 seconds during 11.75 seconds wall time (approximately 12% of one logical core). These are short observations, not battery-discharge measurements.
+- Full-screen pause/resume transition and crossfade visual smoothness still need targeted verification. Icon is embedded in the binary; artwork source is src/liveitup.svg. No dependencies were installed on the Dell.
