@@ -13,9 +13,9 @@ The Wallpapers folder beside the executable contains the videos and settings. Mo
 
 ## Battery and memory
 
-By default animation is disabled on battery, in Windows Battery Saver, when the screen is off, the session is locked, or another window has focus. The renderer and decoder are released, leaving the normal Windows wallpaper. Enable Animate on battery if you accept extra power draw. When eligible, the renderer samples new video frames at up to about 15 FPS, muted, with a maximum 1280-pixel intermediate texture dimension. Media Foundation receives a D3D device manager to enable hardware decoding where supported. No software renderer fallback is provided. Decoder throughput is not necessarily limited to 15 FPS.
+By default animation is disabled on battery, in Windows Battery Saver, when the screen is off, the session is locked, or a foreground application covers the monitor work area. For full-screen coverage the existing renderer pauses and resumes at the same position; for battery, sleep and lock transitions resources are released, leaving the normal Windows wallpaper. Ordinary windowed applications do not pause the wallpaper. Enable Animate on battery if you accept extra power draw. When eligible, the renderer samples new video frames at the source frame rate where timer and GPU throughput allow (up to roughly 60 FPS), muted, with a maximum 3840-pixel intermediate texture dimension. A modest sharpening filter helps enlarged video, and a short fade to the first decoded frame softens the loop boundary. Neither recreates missing source detail or guarantees gapless decoding. Media Foundation receives a D3D device manager to enable hardware decoding where supported. No software renderer fallback is provided. Decoder throughput is not necessarily limited to 15 FPS.
 
-These are design choices, not measured RAM, power or battery-life results. No live animation can consume zero energy. Current desktop detection is deliberately conservative and may pause even when part of the desktop is visible. Explorer's WorkerW integration is undocumented and must be validated on the target Windows 10 build. The desktop video spans the selected WorkerW area; independent multi-monitor support is not implemented.
+These are design choices, not measured RAM, power or battery-life results. No live animation can consume zero energy. Coverage detection checks the foreground window against the monitor work area; it does not calculate the combined coverage of multiple windows. Keeping animation active behind windowed apps uses additional power. Explorer's WorkerW integration is undocumented and must be validated on the target Windows 10 build. The desktop video spans the selected WorkerW area; independent multi-monitor support is not implemented.
 
 ## Pinterest
 
@@ -29,7 +29,7 @@ Build on a Windows development machine with Visual Studio C++ and CMake, not the
     cmake --build build --config Release
     ctest --test-dir build -C Release --output-on-failure
 
-GitHub Actions builds the executable and packages a portable ZIP with a SHA-256 checksum. A manually dispatched successful build can publish a prerelease candidate. Stable release requires target-machine testing.
+GitHub Actions builds the executable and packages a portable ZIP with a SHA-256 checksum. The release workflow can publish a prerelease candidate. Stable release requires target-machine testing.
 
 Parser tests cover escaped MP4 URLs, duplicates, invalid domains, HTTP, port checks, and query strings. The following still require physical Windows 10 verification: public Pinterest video download, cancellation and failed imports, local playback and rotation, desktop show/hide, Explorer restart, power transitions, clean exit, actual executable size, RAM, CPU/GPU usage and battery impact. Compare idle and playback in Task Manager and measure discharge under matched workload and brightness before making performance claims.
 
