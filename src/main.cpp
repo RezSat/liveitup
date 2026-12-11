@@ -495,9 +495,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int) {
         if (argc == 3 && wcscmp(argv[1], L"--prepare-cache") == 0) {
             const fs::path source(argv[2]);
             LocalFree(argv);
-            if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 8;
+            if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 8;
             int code = 0;
-            try { cache::prepare(source); } catch (...) { code = 9; }
+            try { cache::prepare(source); }
+            catch (const std::exception& error) {
+                std::ofstream log(source.wstring() + L".cache-error.txt", std::ios::trunc);
+                log << error.what() << '\n';
+                code = 9;
+            }
             CoUninitialize();
             return code;
         }
