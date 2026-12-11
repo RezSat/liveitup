@@ -5,6 +5,7 @@
 #include <fstream>
 #include <chrono>
 #include <vector>
+#include <memory>
 
 namespace delta {
 namespace fs=std::filesystem;
