@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LiveItUp VERSION 0.1.4 LANGUAGES CXX)
+project(LiveItUp VERSION 0.1.5 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "Use the Windows MSVC toolchain")
