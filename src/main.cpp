@@ -1,5 +1,6 @@
 #include "cache_player.hpp"
 #include "media.hpp"
+#include "processes.hpp"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -13,7 +14,7 @@
 #include <cwctype>
 
 namespace fs = std::filesystem;
-enum { Link = 101, Download, Import, Library, Apply, Rotate, Remove, Stop, Battery, ProgressBar, Status, Total };
+enum { Link = 101, Download, Import, Library, Apply, Rotate, Remove, Stop, Battery, ProgressBar, Status, Total, InspectDell, CleanDell, InspectChatGPT, CleanChatGPT, InspectClaude, CleanClaude, Startup };
 constexpr UINT Tray = WM_APP + 1, Progress = WM_APP + 2, Complete = WM_APP + 3;
 constexpr UINT_PTR PolicyTimer = 1, FrameTimer = 2;
 
@@ -49,7 +50,7 @@ struct App {
     std::vector<fs::path> files;
     fs::path folder, settings, active;
     std::unique_ptr<Playback> player;
-    bool lean{}, cacheMode{};
+    bool lean{}, cacheMode{}, startupLaunch{};
     std::thread job;
     std::atomic_bool cancel{false};
     std::wstring jobError;
@@ -298,6 +299,19 @@ void stop() {
 }
 void command(int id) {
     switch (id) {
+    case InspectDell: processes::review(app.window, processes::Group::Dell, false); break;
+    case CleanDell: processes::requestDellCleanup(app.window); break;
+    case InspectChatGPT: processes::review(app.window, processes::Group::ChatGPT, false); break;
+    case CleanChatGPT: processes::review(app.window, processes::Group::ChatGPT, true); break;
+    case InspectClaude: processes::review(app.window, processes::Group::Claude, false); break;
+    case CleanClaude: processes::review(app.window, processes::Group::Claude, true); break;
+    case Startup: {
+        const bool enabled = !processes::startupEnabled();
+        processes::setStartup(enabled);
+        CheckMenuItem(GetMenu(app.window),Startup,MF_BYCOMMAND | (enabled?MF_CHECKED:MF_UNCHECKED));
+        status(enabled ? L"LiveItUp will start in the tray when you sign in." : L"Launch at sign-in disabled.");
+        break;
+    }
     case Download: {
         wchar_t url[4096]{};
         GetWindowTextW(app.edit,url,ARRAYSIZE(url));
@@ -375,6 +389,26 @@ HWND control(const wchar_t* cls,const wchar_t* text,DWORD style,int id,int x,int
     SendMessageW(hwnd,WM_SETFONT,reinterpret_cast<WPARAM>(app.font),TRUE);
     return hwnd;
 }
+HMENU processMenu() {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu,MF_STRING,InspectDell,L"Inspect Dell agents...");
+    AppendMenuW(menu,MF_STRING,CleanDell,L"Stop Dell utilities... (administrator)");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING,InspectChatGPT,L"Inspect ChatGPT desktop...");
+    AppendMenuW(menu,MF_STRING,CleanChatGPT,L"Close ChatGPT desktop...");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING,InspectClaude,L"Inspect Claude desktop...");
+    AppendMenuW(menu,MF_STRING,CleanClaude,L"Close Claude desktop...");
+    return menu;
+}
+HMENU mainMenu() {
+    HMENU root = CreateMenu();
+    HMENU settings = CreatePopupMenu();
+    AppendMenuW(settings,MF_STRING | (processes::startupEnabled()?MF_CHECKED:MF_UNCHECKED),Startup,L"Launch at startup");
+    AppendMenuW(root,MF_POPUP,reinterpret_cast<UINT_PTR>(processMenu()),L"&Processes");
+    AppendMenuW(root,MF_POPUP,reinterpret_cast<UINT_PTR>(settings),L"&Settings");
+    return root;
+}
 void makeControls() {
     app.font=static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
     control(L"STATIC",L"LiveItUp  /  Wallpaper library",0,0,16,14,580,22);
@@ -438,6 +472,9 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
                 HMENU menu=CreatePopupMenu();
                 AppendMenuW(menu,MF_STRING,1,L"Open library");
                 AppendMenuW(menu,MF_STRING,2,L"Stop wallpaper");
+                AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(processMenu()),L"Processes");
+                AppendMenuW(menu,MF_STRING | (processes::startupEnabled()?MF_CHECKED:MF_UNCHECKED),Startup,L"Launch at startup");
+                AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
                 AppendMenuW(menu,MF_STRING,3,L"Exit");
                 SetForegroundWindow(hwnd);
                 int choice=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,hwnd,nullptr);
@@ -446,6 +483,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
                 if(choice==1) showLibrary();
                 if(choice==2) stop();
                 if(choice==3) quit();
+                if(choice>=InspectDell && choice<=Startup) command(choice);
             }
             return 0;
         case WM_WTSSESSION_CHANGE:
@@ -492,8 +530,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             const std::wstring flag(argv[1]);
             if (flag == L"--self-test" || flag == L"--version") {
                 LocalFree(argv);
-                return flag == L"--self-test" ? selfTest() : 0;
+                if (flag == L"--version") return 0;
+                const int mediaResult = selfTest();
+                return mediaResult ? mediaResult : processes::selfTest();
             }
+            if (flag == L"--dell-cleanup") { LocalFree(argv); return processes::elevatedDellCleanup(); }
+            app.startupLaunch = flag == L"--startup";
             app.lean = flag == L"--lean";
             app.cacheMode = flag == L"--cache";
         }
@@ -554,10 +596,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         if(!RegisterClassW(&wc)) throw std::runtime_error("Cannot register app window");
         RECT bounds{0,0,624,440};
         const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
-        AdjustWindowRect(&bounds,style,FALSE);
+        AdjustWindowRect(&bounds,style,TRUE);
         app.window=CreateWindowW(wc.lpszClassName,app.cacheMode ? L"LiveItUp - cache experiment" : app.lean ? L"LiveItUp - low-memory experiment" : L"LiveItUp",style,
             CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
-            nullptr,nullptr,instance,nullptr);
+            nullptr,mainMenu(),instance,nullptr);
         if(!app.window) throw std::runtime_error("Cannot open window");
         makeControls();
         app.taskbar=RegisterWindowMessageW(L"TaskbarCreated");
@@ -565,7 +607,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         WTSRegisterSessionNotification(app.window,NOTIFY_FOR_THIS_SESSION);
         app.power=RegisterPowerSettingNotification(app.window,&GUID_CONSOLE_DISPLAY_STATE,DEVICE_NOTIFY_WINDOW_HANDLE);
         SetTimer(app.window,PolicyTimer,1000,nullptr);
-        ShowWindow(app.window,SW_SHOW);
+        if (!app.startupLaunch || !app.tray) ShowWindow(app.window,SW_SHOW);
         MSG msg{};
         while(GetMessageW(&msg,nullptr,0,0)>0) {
             if(!IsDialogMessageW(app.window,&msg)) {TranslateMessage(&msg);DispatchMessageW(&msg);}
