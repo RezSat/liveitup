@@ -1,0 +1,38 @@
+# LiveItUp
+
+A portable Windows 10 x64 live wallpaper manager. Native Win32 interface, Windows Media Foundation video decoding and Direct3D 11 rendering. No Electron, browser runtime, Python, FFmpeg, installer or additional runtime package.
+
+## Use
+
+1. Extract the portable build into any writable folder, including another drive. Run LiveItUp.exe.
+2. Paste a public Pinterest video pin (or a direct Pinterest CDN MP4) and click Download. Alternatively import a local MP4.
+3. Select the saved video, rotate if needed, and choose Set wallpaper. The manager hides in the system tray.
+4. Open the tray icon to change, rotate or delete videos. Stop restores the existing Windows wallpaper. Right-click the tray icon and choose Exit to terminate the app.
+
+The Wallpapers folder beside the executable contains the videos and settings. Move the entire folder to another drive to relocate your library. The displayed storage is the sum of video file sizes as reported by Windows (compressed size where supported), not a measurement of the entire process or disk allocation. Inactive MP4 files are already compressed; the app attempts transparent lossless NTFS compression on import without claiming a guaranteed saving. It never re-encodes or stores separate frames. Individual videos are limited to 100 MiB. Import or download requires rights to use the video.
+
+## Battery and memory
+
+By default animation is disabled on battery, in Windows Battery Saver, when the screen is off, the session is locked, or another window has focus. The renderer and decoder are released, leaving the normal Windows wallpaper. Enable Animate on battery if you accept extra power draw. When eligible, the renderer samples new video frames at up to about 15 FPS, muted, with a maximum 1280-pixel intermediate texture dimension. Media Foundation receives a D3D device manager to enable hardware decoding where supported. No software renderer fallback is provided. Decoder throughput is not necessarily limited to 15 FPS.
+
+These are design choices, not measured RAM, power or battery-life results. No live animation can consume zero energy. Current desktop detection is deliberately conservative and may pause even when part of the desktop is visible. Explorer's WorkerW integration is undocumented and must be validated on the target Windows 10 build. The desktop video spans the selected WorkerW area; independent multi-monitor support is not implemented.
+
+## Pinterest
+
+The importer follows HTTPS redirects to approved Pinterest hosts, reads publicly returned page content, locates progressive MP4 URLs, then streams the original video to a temporary file. It checks size and MP4 signature before publishing the file. It does not use cookies, account credentials, or third-party download services. HLS-only, GIF, private, login-gated, and external-host pins are not supported. A public page may expose related videos; verify the downloaded video before relying on it. No live pin has been validated yet.
+
+## Build and verification
+
+Build on a Windows development machine with Visual Studio C++ and CMake, not the target laptop:
+
+    cmake -S . -B build -A x64
+    cmake --build build --config Release
+    ctest --test-dir build -C Release --output-on-failure
+
+GitHub Actions builds the executable and packages a portable ZIP with a SHA-256 checksum. A manually dispatched successful build can publish a prerelease candidate. Stable release requires target-machine testing.
+
+Parser tests cover escaped MP4 URLs, duplicates, invalid domains, HTTP, port checks, and query strings. The following still require physical Windows 10 verification: public Pinterest video download, cancellation and failed imports, local playback and rotation, desktop show/hide, Explorer restart, power transitions, clean exit, actual executable size, RAM, CPU/GPU usage and battery impact. Compare idle and playback in Task Manager and measure discharge under matched workload and brightness before making performance claims.
+
+## License
+
+MIT.
