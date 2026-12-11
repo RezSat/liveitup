@@ -53,9 +53,9 @@ jobs:
           REV: ${{ github.sha }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            if gh release view v0.1.1-rc.1 >/dev/null 2>&1; then exit 0; fi
-            TAG=v0.1.1-rc.1
+            if gh release view v0.1.2-rc.1 >/dev/null 2>&1; then exit 0; fi
+            TAG=v0.1.2-rc.1
           else
-            TAG="v0.1.1-rc.${GITHUB_RUN_NUMBER}"
+            TAG="v0.1.2-rc.${GITHUB_RUN_NUMBER}"
           fi
-          gh release create "$TAG" LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$REV" --prerelease --title "LiveItUp 0.1.1 release candidate" --notes "Windows x64 build and parser tests passed. Updated renderer, focus policy and icon. New playback behavior and battery impact still require physical-machine verification."
+          gh release create "$TAG" LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$REV" --prerelease --title "LiveItUp 0.1.2 memory experiment" --notes "Windows x64 build and parser tests passed. Adds an opt-in --lean experimental decoder-only renderer. Physical RAM and CPU comparison required; GPU remains default."
