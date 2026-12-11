@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Executable,
     [Parameter(Mandatory=$true)][string]$Video,
     [ValidateRange(0,3)][int]$Rotation=0,
-    [ValidateSet('gpu','dxva','lean','delta','planar')][string[]]$Modes=@('gpu','dxva'),
+    [ValidateSet('gpu','dxva','lean','delta','planar','rgb')][string[]]$Modes=@('gpu','dxva'),
     [ValidateRange(1,10)][int]$Repeat=2,
     [ValidateRange(1,1800)][int]$WarmupSeconds=20,
     [ValidateRange(1,1800)][int]$MeasureSeconds=90,

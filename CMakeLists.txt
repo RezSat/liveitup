@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LiveItUp VERSION 0.1.6 LANGUAGES CXX)
+project(LiveItUp VERSION 0.1.6 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "Use the Windows MSVC toolchain")
@@ -35,3 +35,13 @@ target_link_libraries(LiveItUp PRIVATE delayimp)
 foreach(dll d3dcompiler_47 d3d9 dxva2 mfreadwrite mfplat mf winhttp)
   target_link_options(LiveItUp PRIVATE "/DELAYLOAD:${dll}.dll")
 endforeach()
+
+include(FetchContent)
+FetchContent_Declare(lz4
+  GIT_REPOSITORY https://github.com/lz4/lz4.git
+  GIT_TAG ebb370ca83af193212df4dcbadcc5d87bc0de2f0
+  SOURCE_SUBDIR lib)
+FetchContent_MakeAvailable(lz4)
+target_sources(LiveItUp PRIVATE "${lz4_SOURCE_DIR}/lib/lz4.c")
+target_include_directories(LiveItUp PRIVATE "${lz4_SOURCE_DIR}/lib")
+add_test(NAME rgb-block-reconstruction COMMAND LiveItUp --test-rgb)

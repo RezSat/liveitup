@@ -17,6 +17,7 @@ class LeanPlayer {
     unsigned interval_{33};
     std::vector<uint32_t> pixels_;
     unsigned lastRotation_{};
+    LONGLONG pts_{},duration_{},clipDuration_{};
     void updateFormat() {
         ComPtr<IMFMediaType> actual;
         check(reader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &actual));
@@ -112,6 +113,11 @@ public:
         check(requested->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32));
         check(reader_->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, requested.Get()));
         updateFormat();
+        PROPVARIANT duration{};
+        if(SUCCEEDED(reader_->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE,MF_PD_DURATION,&duration))){
+            if(duration.vt==VT_UI8)clipDuration_=static_cast<LONGLONG>(duration.uhVal.QuadPart);
+            PropVariantClear(&duration);
+        }
         next_ = GetTickCount64();
     }
     void setPaused(bool paused) {
@@ -119,6 +125,9 @@ public:
         paused_ = paused;
         next_ = GetTickCount64();
     }
+    LONGLONG pts() const {return pts_;}
+    LONGLONG frameDuration() const {return duration_;}
+    LONGLONG clipDuration() const {return clipDuration_;}
     UINT32 width() const { return w_; }
     UINT32 height() const { return h_; }
     unsigned interval() const { return interval_; }
@@ -133,6 +142,8 @@ public:
         if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) updateFormat();
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return Result::End;
         if (!sample) return Result::Skip;
+        pts_=stamp;
+        if(FAILED(sample->GetSampleDuration(&duration_)) || duration_<=0)duration_=interval_*10000ll;
         ComPtr<IMFMediaBuffer> buffer;
         check(sample->ConvertToContiguousBuffer(&buffer));
         ComPtr<IMF2DBuffer> two;

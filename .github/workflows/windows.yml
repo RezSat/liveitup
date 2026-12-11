@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item build/Release/LiveItUp.exe, LICENSE, README.md dist/
+          Copy-Item build/Release/LiveItUp.exe, LICENSE, README.md, third_party/lz4-LICENSE.txt dist/
           Get-Item dist/LiveItUp.exe | Select-Object Name, Length
           Compress-Archive -Path dist/* -DestinationPath LiveItUp-win-x64.zip
           (Get-FileHash LiveItUp-win-x64.zip -Algorithm SHA256).Hash | Set-Content LiveItUp-win-x64.sha256

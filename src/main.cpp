@@ -3,6 +3,7 @@
 #include "delta_player.hpp"
 #include "screen_probe.hpp"
 #include "planar_player.hpp"
+#include "rgb_replay.hpp"
 #include "frame_wait.hpp"
 #include <chrono>
 #include "media.hpp"
@@ -24,10 +25,11 @@ enum { Link = 101, Download, Import, Library, Apply, Rotate, Remove, Stop, Batte
 constexpr UINT Tray = WM_APP + 1, Progress = WM_APP + 2, Complete = WM_APP + 3;
 constexpr UINT_PTR PolicyTimer = 1, FrameTimer = 2;
 
-enum class Renderer { Gpu, Lean, Cache, Dxva, Delta, Planar };
+enum class Renderer { Gpu, Lean, Cache, Dxva, Delta, Planar, Rgb };
 
 class Playback {
     std::unique_ptr<PlanarPlayer> planar_;
+    std::unique_ptr<RgbPlayer> rgb_;
     std::unique_ptr<Player> gpu_;
     std::unique_ptr<LeanPlayer> lean_;
     std::unique_ptr<CachePlayer> cache_;
@@ -36,35 +38,40 @@ class Playback {
     unsigned rotation_{};
 public:
     explicit Playback(Renderer mode, unsigned rotation = 0) : rotation_(rotation) {
-        if (mode==Renderer::Planar) planar_=std::make_unique<PlanarPlayer>();
+        if (mode==Renderer::Rgb) rgb_=std::make_unique<RgbPlayer>();
+        else if (mode==Renderer::Planar) planar_=std::make_unique<PlanarPlayer>();
         else if (mode==Renderer::Delta) delta_ = std::make_unique<DeltaPlayer>();
         else if (mode==Renderer::Dxva) dxva_ = std::make_unique<DxvaPlayer>();
         else if (mode==Renderer::Cache) cache_ = std::make_unique<CachePlayer>();
         else if (mode==Renderer::Lean) lean_ = std::make_unique<LeanPlayer>();
         else gpu_ = std::make_unique<Player>();
     }
-    bool timed() const {return bool(planar_);}
+    bool timed() const {return bool(planar_ || rgb_);}
     void wait(FrameWait& timer) {
+        if(rgb_){rgb_->prefetch();timer.until(rgb_->deadline());return;}
         planar_->prefetch();
         timer.until(planar_->deadline());
     }
-    int64_t loops() const {return planar_ ? planar_->loops() : dxva_ ? dxva_->loops() : gpu_ ? gpu_->loops() : -1;}
-    int64_t dropped() const {return planar_ ? 0 : dxva_ ? dxva_->dropped() : gpu_ ? gpu_->dropped() : -1;}
+    int64_t loops() const {return rgb_ ? rgb_->loops() : planar_ ? planar_->loops() : dxva_ ? dxva_->loops() : gpu_ ? gpu_->loops() : -1;}
+    int64_t dropped() const {return (planar_ || rgb_) ? 0 : dxva_ ? dxva_->dropped() : gpu_ ? gpu_->dropped() : -1;}
     void open(HWND hwnd, const std::wstring& path) {
-        if (planar_) planar_->open(hwnd,path);
+        if (rgb_) rgb_->open(hwnd,path,rotation_);
+        else if (planar_) planar_->open(hwnd,path);
         else if (delta_) delta_->open(hwnd,path,rotation_);
         else if (dxva_) dxva_->open(hwnd,path);
         else if (cache_) cache_->open(hwnd, path);
         else if (lean_) lean_->open(hwnd, path); else gpu_->open(hwnd, path);
     }
     void setPaused(bool paused) {
-        if (planar_) planar_->setPaused(paused);
+        if (rgb_) rgb_->setPaused(paused);
+        else if (planar_) planar_->setPaused(paused);
         else if (delta_) delta_->setPaused(paused);
         else if (dxva_) dxva_->setPaused(paused);
         else if (cache_) cache_->setPaused(paused);
         else if (lean_) lean_->setPaused(paused); else gpu_->setPaused(paused);
     }
     bool draw(unsigned rotation) {
+        if (rgb_) return rgb_->draw(rotation);
         if (planar_) return planar_->draw(rotation);
         if (delta_) return delta_->draw(rotation);
         if (dxva_) return dxva_->draw(rotation);
@@ -286,7 +293,7 @@ void policy() {
         WS_CHILD | WS_CLIPSIBLINGS, 0, 0, screen.right, screen.bottom,
         app.worker, nullptr, app.instance, nullptr);
     if (!app.wallpaper) throw std::runtime_error("Could not create wallpaper window");
-    app.player = std::make_unique<Playback>(app.renderer);
+    app.player = std::make_unique<Playback>(app.renderer,app.rotation);
     app.player->open(app.wallpaper, app.active.wstring());
     if(!app.player->timed()) SetTimer(app.window, FrameTimer, 16, nullptr);
     app.frameTimerRunning = true;
@@ -625,7 +632,8 @@ int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& pa
         if (profile) memory_profile::output = &log;
         memory_profile::stage("window_and_com");
         Renderer renderer = Renderer::Gpu;
-        if(mode==L"planar")renderer=Renderer::Planar;
+        if(mode==L"rgb")renderer=Renderer::Rgb;
+        else if(mode==L"planar")renderer=Renderer::Planar;
         else if(mode==L"dxva")renderer=Renderer::Dxva;
         else if(mode==L"lean")renderer=Renderer::Lean;
         else if(mode==L"delta")renderer=Renderer::Delta;
@@ -730,12 +738,13 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             }
             const std::wstring mode(argv[2]), path(argv[3]), angle(argv[4]), log(argv[5]);
             LocalFree(argv);
-            if(mode!=L"gpu" && mode!=L"dxva" && mode!=L"lean" && mode!=L"delta" && mode!=L"planar")return 23;
+            if(mode!=L"gpu" && mode!=L"dxva" && mode!=L"lean" && mode!=L"delta" && mode!=L"planar" && mode!=L"rgb")return 23;
             if(angle.size()!=1||angle[0]<L'0'||angle[0]>L'3')return 23;
             return benchmark(instance,mode,path,static_cast<unsigned>(angle[0]-L'0'),log,warmup,seconds,profile,observe);
         }
         if (argc == 2) {
             const std::wstring flag(argv[1]);
+            if(flag==L"--test-rgb"){LocalFree(argv);return rgbblocks::selfTest()?0:24;}
             if (flag == L"--self-test" || flag == L"--version") {
                 LocalFree(argv);
                 if (flag == L"--version") return 0;
@@ -748,8 +757,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             if(flag==L"--cache")app.renderer=Renderer::Cache;
             if(flag==L"--dxva")app.renderer=Renderer::Dxva;
             if(flag==L"--planar")app.renderer=Renderer::Planar;
+            if(flag==L"--rgb")app.renderer=Renderer::Rgb;
         }
-        if (argc == 4 && wcscmp(argv[1],L"--prepare-delta")==0) {
+        if (argc==4 && (wcscmp(argv[1],L"--prepare-delta")==0 || wcscmp(argv[1],L"--prepare-rgb")==0)) {
+            const bool rgbMode=wcscmp(argv[1],L"--prepare-rgb")==0;
             const fs::path source(argv[2]);
             const std::wstring angle(argv[3]);
             LocalFree(argv);
@@ -757,10 +768,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 8;
             SetProcessDPIAware();
             int code=0;
-            try {delta::prepare(source,static_cast<unsigned>(angle[0]-L'0'),
+            try {(rgbMode ? rgb::prepare : delta::prepare)(source,static_cast<unsigned>(angle[0]-L'0'),
                 GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN));}
             catch(const std::exception& error){
-                std::ofstream log(source.wstring()+L".delta-error.txt",std::ios::trunc);
+                std::ofstream log(source.wstring()+(rgbMode?L".rgb-error.txt":L".delta-error.txt"),std::ios::trunc);
                 log<<error.what()<<'\n';code=9;
             }
             CoUninitialize();return code;
@@ -831,7 +842,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         RECT bounds{0,0,624,440};
         const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
         AdjustWindowRect(&bounds,style,TRUE);
-        app.window=CreateWindowW(wc.lpszClassName,app.renderer==Renderer::Planar ? L"LiveItUp - planar experiment" : app.renderer==Renderer::Dxva ? L"LiveItUp - DXVA2 experiment" : app.renderer==Renderer::Cache ? L"LiveItUp - cache experiment" : app.renderer==Renderer::Lean ? L"LiveItUp - low-memory experiment" : L"LiveItUp",style,
+        app.window=CreateWindowW(wc.lpszClassName,app.renderer==Renderer::Rgb ? L"LiveItUp - RGB experiment" : app.renderer==Renderer::Planar ? L"LiveItUp - planar experiment" : app.renderer==Renderer::Dxva ? L"LiveItUp - DXVA2 experiment" : app.renderer==Renderer::Cache ? L"LiveItUp - cache experiment" : app.renderer==Renderer::Lean ? L"LiveItUp - low-memory experiment" : L"LiveItUp",style,
             CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
             nullptr,mainMenu(),instance,nullptr);
         if(!app.window) throw std::runtime_error("Cannot open window");
