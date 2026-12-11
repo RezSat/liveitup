@@ -484,14 +484,19 @@ int selfTest() {
         return 0;
     } catch(...) { return 7; }
 }
-int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int) {
-    if(wcscmp(cmd,L"--self-test")==0) return selfTest();
-    if(wcscmp(cmd,L"--version")==0) return 0;
-    app.lean = wcscmp(cmd,L"--lean")==0;
-    app.cacheMode = wcscmp(cmd,L"--cache")==0;
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     int argc{};
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
+        if (argc == 2) {
+            const std::wstring flag(argv[1]);
+            if (flag == L"--self-test" || flag == L"--version") {
+                LocalFree(argv);
+                return flag == L"--self-test" ? selfTest() : 0;
+            }
+            app.lean = flag == L"--lean";
+            app.cacheMode = flag == L"--cache";
+        }
         if (argc == 3 && wcscmp(argv[1], L"--prepare-cache") == 0) {
             const fs::path source(argv[2]);
             LocalFree(argv);
