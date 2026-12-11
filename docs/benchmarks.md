@@ -44,3 +44,16 @@ Device: same Dell Latitude 5400, 1366 × 768 screen, connected to AC power. Benc
 - Opened a new 420 × 260 Notepad window. Notepad had foreground focus for 7/7 samples; exposed desktop region changed in all 7 samples and the wallpaper HWND remained unchanged. Inspected screenshot showing Notepad over the animated wallpaper.
 - Active playback snapshot: working set 110755840 bytes, private memory 84074496 bytes. Process CPU time increased 1.41 seconds during 11.75 seconds wall time (approximately 12% of one logical core). These are short observations, not battery-discharge measurements.
 - Full-screen pause/resume transition and crossfade visual smoothness still need targeted verification. Icon is embedded in the binary; artwork source is src/liveitup.svg. No dependencies were installed on the Dell.
+
+## Memory comparison: 720p rotated video
+
+Dell Latitude 5400, Intel i5-8265U, UHD Graphics 620, 1366 × 768 display, AC power. Source: 720 × 1280, 30 fps, 10.242 seconds, 2403647 bytes; rotation 270 degrees.
+
+The test exposed the desktop behind a small Notepad window and sampled ten working-set/private-memory measurements and screen-region hashes over about 10.4 seconds. CPU is process CPU time divided by elapsed wall time, expressed relative to one logical processor.
+
+| Renderer | Mean working set | Mean private committed | Process CPU | Distinct frames |
+| --- | ---: | ---: | ---: | ---: |
+| 0.1.1 GPU | 99.1 MiB | 81.7 MiB | 8.1% | 10/10 |
+| 0.1.2 --lean Source Reader | 94.4 MiB | 76.6 MiB | 3.9% | 10/10 |
+
+The alternate reader's RAM reduction is insufficient to declare the memory issue fixed. Short CPU measurements do not measure GPU or battery power. The separate cache experiment is intended to remove MP4 decoding from the steady-state process. GPU remains the default until comparison and workflow validation support a change.
