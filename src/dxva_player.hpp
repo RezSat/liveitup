@@ -62,7 +62,9 @@ class DxvaPlayer {
         ComPtr<IDirect3DSurface9> surface;
         ComPtr<IMFGetService> service;
         check(buffer.As(&service));
-        check(service->GetService(MR_BUFFER_SERVICE,IID_PPV_ARGS(&surface)));
+        // MR_BUFFER_SERVICE from the Windows SDK; some SDK import libraries omit the symbol.
+        static constexpr GUID bufferService{0xa562248c,0x9ac6,0x4ffc,{0x9f,0xba,0x3a,0xf8,0xf8,0xad,0x1a,0x4d}};
+        check(service->GetService(bufferService,IID_PPV_ARGS(&surface)));
         ComPtr<IDirect3DSurface9> dest;
         check(rgb_->GetSurfaceLevel(0,&dest));
         RECT src{0,0,static_cast<LONG>(w_),static_cast<LONG>(h_)};
