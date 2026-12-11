@@ -1,0 +1,56 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item build/Release/LiveItUp.exe, LICENSE, README.md dist/
+          Get-Item dist/LiveItUp.exe | Select-Object Name, Length
+          Compress-Archive -Path dist/* -DestinationPath LiveItUp-win-x64.zip
+          (Get-FileHash LiveItUp-win-x64.zip -Algorithm SHA256).Hash | Set-Content LiveItUp-win-x64.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveItUp-win-x64
+          path: |
+            LiveItUp-win-x64.zip
+            LiveItUp-win-x64.sha256
+  candidate:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LiveItUp-win-x64
+      - name: Publish candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REV: ${{ github.sha }}
+        run: |
+          gh release create "v0.1.0-rc.${GITHUB_RUN_NUMBER}" LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$REV" --prerelease --title "LiveItUp 0.1.0 release candidate" --notes "Windows x64 build and parser tests passed. Desktop playback, real Pinterest pins and battery behavior still require physical-machine verification."
