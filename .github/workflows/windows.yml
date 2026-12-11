@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item build/Release/LiveItUp.exe, LICENSE, README.md, third_party/lz4-LICENSE.txt dist/
+          Copy-Item build/Release/LiveItUp.exe, LICENSE, README.md dist/
           Get-Item dist/LiveItUp.exe | Select-Object Name, Length
           Compress-Archive -Path dist/* -DestinationPath LiveItUp-win-x64.zip
           (Get-FileHash LiveItUp-win-x64.zip -Algorithm SHA256).Hash | Set-Content LiveItUp-win-x64.sha256
@@ -52,6 +52,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           REV: ${{ github.sha }}
         run: |
-          TAG="v0.1.7-lab.${GITHUB_RUN_NUMBER}"
-          if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$TAG" LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$REV" --prerelease --latest=false --title "LiveItUp renderer lab $GITHUB_RUN_NUMBER" --notes "Experimental Windows x64 build from $REV. Hardware acceptance results are recorded in docs/benchmarks.md."
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            if gh release view v0.1.5-rc.1 >/dev/null 2>&1; then exit 0; fi
+            TAG=v0.1.5-rc.1
+          else
+            TAG="v0.1.5-rc.${GITHUB_RUN_NUMBER}"
+          fi
+          gh release create "$TAG" LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$REV" --prerelease --title "LiveItUp 0.1.5 release candidate" --notes "Windows x64 build and parser tests passed. Fixes battery opt-in being overridden by Windows Battery Saver, adds power notifications and pause reasons. Physical unplug test pending."

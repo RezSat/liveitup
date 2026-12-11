@@ -71,7 +71,7 @@ Measured on the Latitude 5400 (i5-8265U, Intel UHD 620, 8 GB RAM, 1366 × 768 di
 
 The playback benchmark used a rotated 720 × 1280, 30 FPS video on AC power. The idle figure comes from an earlier build. These are process-level measurements; they exclude GPU memory and other system costs.
 
-Active playback memory is the current bottleneck. The experimental DXVA2 renderer presented 29.98 FPS at 79.6 MiB working set and 4.55% of one logical CPU core in a 12-second instrumented test. The software decoder missed the frame-rate target; a lossless delta cache exceeded its 512 MiB storage cap. The original D3D11 GPU renderer remains the default.
+Active playback memory is the current bottleneck. The experimental Source Reader and disk-backed frame renderers are in the source tree, but neither has met the combined RAM, CPU and playback requirements. The GPU renderer remains the default.
 
 Target: under 25 MiB active working set without sacrificing smooth playback or increasing power consumption. Battery discharge has yet to be measured.
 
@@ -97,14 +97,10 @@ src/
   processes.hpp    Process inspection, cleanup and startup
   lean_player.hpp  Experimental Source Reader renderer
   cache_player.hpp Experimental frame-cache renderer
-  dxva_player.hpp  Experimental DXVA2 / D3D9 renderer
-  delta_player.hpp Experimental lossless frame-delta replay
   liveitup.svg     Logo artwork
   make-icon.ps1    Windows icon generation
 docs/
   benchmarks.md    Hardware test results
-tools/
-  benchmark.ps1   Repeatable renderer comparison and battery sampling
 ```
 
 ## Development

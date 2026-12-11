@@ -1,7 +1,6 @@
 #pragma once
 #define NOMINMAX
 #include <windows.h>
-#include "memory_profile.hpp"
 #include <d3d11.h>
 #include <d3d10.h>
 #include <d3dcompiler.h>
@@ -57,8 +56,6 @@ class Player {
     ComPtr<ID3D11Texture2D> firstFrame_;
     ComPtr<ID3D11ShaderResourceView> firstView_;
     bool paused_ = false;
-    double lastTime_{};
-    int64_t loops_{};
     ComPtr<ID3D11VertexShader> vertex_;
     ComPtr<ID3D11PixelShader> pixel_;
     ComPtr<ID3D11SamplerState> sampler_;
@@ -94,7 +91,6 @@ class Player {
         check(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
             D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr, 0, D3D11_SDK_VERSION, &sd, &swap_, &device_, nullptr, &context_));
-        memory_profile::stage("d3d11_device_and_swap_chain");
         ComPtr<ID3D10Multithread> threading;
         if (SUCCEEDED(device_.As(&threading))) threading->SetMultithreadProtected(TRUE);
         ComPtr<ID3D11Texture2D> back;
@@ -174,9 +170,7 @@ public:
     void open(HWND hwnd, const std::wstring& path) {
         check(MFStartup(MF_VERSION));
         started_ = true;
-        memory_profile::stage("mf_startup");
         setup(hwnd);
-        memory_profile::stage("shaders_and_render_target");
         UINT token{};
         check(MFCreateDXGIDeviceManager(&token, &manager_));
         check(manager_->ResetDevice(device_.Get(), token));
@@ -190,7 +184,6 @@ public:
         check(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER,
             IID_PPV_ARGS(&factory)));
         check(factory->CreateInstance(0, attrs.Get(), &engine_));
-        memory_profile::stage("media_engine");
         check(engine_->SetMuted(TRUE));
         check(engine_->SetLoop(TRUE));
         check(engine_->SetAutoPlay(TRUE));
@@ -207,14 +200,6 @@ public:
         if (!engine_ || paused_ == paused) return;
         check(paused ? engine_->Pause() : engine_->Play());
         paused_ = paused;
-    }
-    int64_t loops() const { return loops_; }
-    int64_t dropped() const {
-        ComPtr<IMFMediaEngineEx> ex;
-        PROPVARIANT value{};
-        if(!engine_ || FAILED(engine_.As(&ex)) || FAILED(ex->GetStatistics(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED,&value)))return -1;
-        const int64_t result=value.vt==VT_UI4?static_cast<int64_t>(value.ulVal):value.vt==VT_I4?value.lVal:-1;
-        PropVariantClear(&value);return result;
     }
     bool draw(unsigned rotation) {
         if (events_->failed) throw std::runtime_error("Video could not be decoded");
@@ -240,10 +225,7 @@ public:
         if (rotation & 1) aspect = 1.f / aspect;
         const float screen = static_cast<float>(width_) / height_;
         const double duration = engine_->GetDuration();
-        const double current = engine_->GetCurrentTime();
-        if(current + .1 < lastTime_)++loops_;
-        lastTime_=current;
-        const double remaining = duration-current;
+        const double remaining = duration - engine_->GetCurrentTime();
         const double fade = std::min(.22, duration * .08);
         const float blend = std::isfinite(duration) && fade > 0
             ? static_cast<float>(std::clamp(1.0 - remaining / fade, 0.0, 1.0)) : 0.f;

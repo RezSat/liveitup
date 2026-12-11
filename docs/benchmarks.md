@@ -69,25 +69,3 @@ The initial cache benchmark also inadvertently launched GPU due to the same argu
 - Original 0.1.1 application was restored and temporary experiment binaries/reference cache removed. Original videos and settings preserved. No additional software installed.
 
 Result: GPU baseline is verified, low-memory architecture is promising, but active playback RAM and power acceptance remain unmet. Do not claim a production memory improvement based on these experiments.
-
-
-## Instrumented renderer comparison (0.1.6 RC1/RC2)
-
-Same Latitude 5400 and rotated 720p benchmark. A standalone full-screen playback window renders for 3 seconds of warm-up followed by 12 seconds of instrumented measurement. Actual presentation calls are counted and timed; process memory is sampled every 500 ms. No normal LiveItUp instance runs concurrently.
-
-| Renderer | Mean working set | Sampled peak | Private commit | CPU, one logical core | Presented FPS | P95 gap | Max gap |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| D3D11 Media Engine | 86.249 MiB | 87.387 MiB | 76.351 MiB | 7.55% | 29.08 | 47.13 ms | 440.10 ms |
-| DXVA2 / D3D9 | 79.634 MiB | 80.344 MiB | 76.459 MiB | 4.55% | 29.98 | 37.88 ms | 42.09 ms |
-| Source Reader RGB / GDI | 38.908 MiB | 39.457 MiB | 26.188 MiB | 83.50% | 12.53 | 121.51 ms | 148.95 ms |
-
-The initial RC1 Source Reader paths failed on format negotiation. RC2 handles output media type changes and produced the measurements above. Early link failures were corrected before RC1. All successful tests were on AC; battery discharge unavailable. Presentation counts are application-level, not optical display timing. DXVA2 is smoother in this short run and uses less process CPU, but remains above the 25 MiB target. Source Reader RGB is unsuitable at this frame rate. No working-set trimming or memory-accounting workaround was used. The original installed application was restored after the comparison.
-
-
-### Lossless delta replay (0.1.6 RC3)
-
-The offline experiment renders each source frame at the display size and rotation into a 24-bit DIB, XORs it against the preceding frame and compresses the delta using the Windows XPRESS API. Playback is designed to decode into a bounded scratch buffer and present a persistent bitmap without Media Foundation or a Direct3D device.
-
-The Windows build and self-test passed. On the target laptop the preparation exited with code 9 after 16.5 seconds: the cache exceeded its 512 MiB cap. No playback RAM, frame-rate or power results were collected. This design is not acceptable for the original storage constraint and remains a benchmark-only experiment. Temporary cache files and the test executable were removed; the installed 0.1.5 application was restored.
-
-The reproducible comparison command is `LiveItUp.exe --benchmark gpu|dxva|lean|delta <video> <rotation:0-3> <log>` (choose one renderer). The optional `tools/benchmark.ps1` script runs alternating comparisons and samples battery discharge when AC is disconnected. Its battery measurement has not yet been executed on the target; short discharge-rate samples alone do not establish battery life. The acceptance target (under 25 MiB during smooth active playback without increased power draw) remains unmet.
