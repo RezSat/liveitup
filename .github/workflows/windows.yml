@@ -53,9 +53,9 @@ jobs:
           REV: ${{ github.sha }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            if gh release view v0.1.6-rc.2 >/dev/null 2>&1; then exit 0; fi
-            TAG=v0.1.6-rc.2
+            if gh release view v0.1.6-rc.3 >/dev/null 2>&1; then exit 0; fi
+            TAG=v0.1.6-rc.3
           else
             TAG="v0.1.6-rc.${GITHUB_RUN_NUMBER}"
           fi
-          gh release create "$TAG" LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$REV" --prerelease --title "LiveItUp 0.1.6 renderer experiment" --notes "Windows x64 build and parser tests passed. Experimental DXVA2 renderer and instrumented benchmark. Existing GPU renderer remains default."
+          gh release create "$TAG" LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$REV" --prerelease --title "LiveItUp 0.1.6 renderer experiment" --notes "Windows x64 build and parser tests passed. Experimental DXVA2 and lossless delta renderers with instrumented benchmarks. Existing GPU renderer remains default."
