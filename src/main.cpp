@@ -1,4 +1,4 @@
-#include "player.hpp"
+#include "lean_player.hpp"
 #include "media.hpp"
 #include <commctrl.h>
 #include <commdlg.h>
@@ -17,6 +17,25 @@ enum { Link = 101, Download, Import, Library, Apply, Rotate, Remove, Stop, Batte
 constexpr UINT Tray = WM_APP + 1, Progress = WM_APP + 2, Complete = WM_APP + 3;
 constexpr UINT_PTR PolicyTimer = 1, FrameTimer = 2;
 
+class Playback {
+    std::unique_ptr<Player> gpu_;
+    std::unique_ptr<LeanPlayer> lean_;
+public:
+    explicit Playback(bool lean) {
+        if (lean) lean_ = std::make_unique<LeanPlayer>();
+        else gpu_ = std::make_unique<Player>();
+    }
+    void open(HWND hwnd, const std::wstring& path) {
+        if (lean_) lean_->open(hwnd, path); else gpu_->open(hwnd, path);
+    }
+    void setPaused(bool paused) {
+        if (lean_) lean_->setPaused(paused); else gpu_->setPaused(paused);
+    }
+    bool draw(unsigned rotation) {
+        return lean_ ? lean_->draw(rotation) : gpu_->draw(rotation);
+    }
+};
+
 struct App {
     HWND window{}, wallpaper{}, worker{};
     HWND edit{}, list{}, bar{}, status{}, total{}, battery{};
@@ -24,7 +43,8 @@ struct App {
     HFONT font{};
     std::vector<fs::path> files;
     fs::path folder, settings, active;
-    std::unique_ptr<Player> player;
+    std::unique_ptr<Playback> player;
+    bool lean{};
     std::thread job;
     std::atomic_bool cancel{false};
     std::wstring jobError;
@@ -181,7 +201,7 @@ void policy() {
         WS_CHILD | WS_CLIPSIBLINGS, 0, 0, screen.right, screen.bottom,
         app.worker, nullptr, app.instance, nullptr);
     if (!app.wallpaper) throw std::runtime_error("Could not create wallpaper window");
-    app.player = std::make_unique<Player>();
+    app.player = std::make_unique<Playback>(app.lean);
     app.player->open(app.wallpaper, app.active.wstring());
     SetTimer(app.window, FrameTimer, 16, nullptr);
     app.frameTimerRunning = true;
@@ -459,6 +479,7 @@ int selfTest() {
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int) {
     if(wcscmp(cmd,L"--self-test")==0) return selfTest();
     if(wcscmp(cmd,L"--version")==0) return 0;
+    app.lean = wcscmp(cmd,L"--lean")==0;
     HANDLE mutex=CreateMutexW(nullptr,TRUE,L"Local\\LiveItUp.SingleInstance");
     if(!mutex) return 1;
     if(GetLastError()==ERROR_ALREADY_EXISTS) {
@@ -501,7 +522,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int) {
         RECT bounds{0,0,624,440};
         const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
         AdjustWindowRect(&bounds,style,FALSE);
-        app.window=CreateWindowW(wc.lpszClassName,L"LiveItUp",style,
+        app.window=CreateWindowW(wc.lpszClassName,app.lean ? L"LiveItUp - low-memory experiment" : L"LiveItUp",style,
             CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
             nullptr,nullptr,instance,nullptr);
         if(!app.window) throw std::runtime_error("Cannot open window");
