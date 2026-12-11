@@ -17,3 +17,21 @@ target_compile_options(LiveItUp PRIVATE /W4 /EHsc /utf-8)
 target_link_libraries(LiveItUp PRIVATE d3d11 d3d9 dxva2 evr dxgi d3dcompiler mf mfplat mfreadwrite mfuuid windowscodecs ole32 oleaut32 shlwapi winhttp comctl32 comdlg32 shell32 dwmapi wtsapi32 user32 gdi32 advapi32 cabinet uuid)
 enable_testing()
 add_test(NAME media-and-process-policy COMMAND LiveItUp --self-test)
+
+find_program(FXC fxc HINTS
+  "$ENV{WindowsSdkVerBinPath}/x64"
+  "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
+  REQUIRED)
+foreach(stage vs ps)
+  set(shader "${CMAKE_CURRENT_BINARY_DIR}/planar_${stage}.h")
+  add_custom_command(OUTPUT "${shader}"
+    COMMAND "${FXC}" /nologo /O3 /T "${stage}_4_0" /E "${stage}"
+            /Vn "planar_${stage}" /Fh "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/planar.hlsl"
+    DEPENDS src/shaders/planar.hlsl VERBATIM)
+  target_sources(LiveItUp PRIVATE "${shader}")
+endforeach()
+target_include_directories(LiveItUp PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(LiveItUp PRIVATE delayimp)
+foreach(dll d3dcompiler_47 d3d9 dxva2 mfreadwrite mfplat mf winhttp)
+  target_link_options(LiveItUp PRIVATE "/DELAYLOAD:${dll}.dll")
+endforeach()

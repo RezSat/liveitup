@@ -57,6 +57,8 @@ class Player {
     ComPtr<ID3D11Texture2D> firstFrame_;
     ComPtr<ID3D11ShaderResourceView> firstView_;
     bool paused_ = false;
+    double lastTime_{};
+    int64_t loops_{};
     ComPtr<ID3D11VertexShader> vertex_;
     ComPtr<ID3D11PixelShader> pixel_;
     ComPtr<ID3D11SamplerState> sampler_;
@@ -206,6 +208,14 @@ public:
         check(paused ? engine_->Pause() : engine_->Play());
         paused_ = paused;
     }
+    int64_t loops() const { return loops_; }
+    int64_t dropped() const {
+        ComPtr<IMFMediaEngineEx> ex;
+        PROPVARIANT value{};
+        if(!engine_ || FAILED(engine_.As(&ex)) || FAILED(ex->GetStatistics(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED,&value)))return -1;
+        const int64_t result=value.vt==VT_UI4?static_cast<int64_t>(value.ulVal):value.vt==VT_I4?value.lVal:-1;
+        PropVariantClear(&value);return result;
+    }
     bool draw(unsigned rotation) {
         if (events_->failed) throw std::runtime_error("Video could not be decoded");
         LONGLONG pts{};
@@ -230,7 +240,10 @@ public:
         if (rotation & 1) aspect = 1.f / aspect;
         const float screen = static_cast<float>(width_) / height_;
         const double duration = engine_->GetDuration();
-        const double remaining = duration - engine_->GetCurrentTime();
+        const double current = engine_->GetCurrentTime();
+        if(current + .1 < lastTime_)++loops_;
+        lastTime_=current;
+        const double remaining = duration-current;
         const double fade = std::min(.22, duration * .08);
         const float blend = std::isfinite(duration) && fade > 0
             ? static_cast<float>(std::clamp(1.0 - remaining / fade, 0.0, 1.0)) : 0.f;
