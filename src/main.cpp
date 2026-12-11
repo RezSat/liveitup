@@ -58,7 +58,9 @@ struct App {
     bool frameTimerRunning{};
     bool allowBattery{}, locked{}, displayOff{}, suspended{}, fault{}, busy{}, tray{};
     UINT taskbar{};
-    HPOWERNOTIFY power{};
+    HPOWERNOTIFY power{}, saverPower{}, acPower{};
+    int lastAC = -1;
+    std::wstring policyStatus;
 } app;
 
 void status(const std::wstring& text) { SetWindowTextW(app.status, text.c_str()); }
@@ -180,26 +182,69 @@ bool desktopCovered() {
     return window.left <= screen.left + 2 && window.top <= screen.top + 2 &&
            window.right >= screen.right - 2 && window.bottom >= screen.bottom - 2;
 }
+enum class PauseReason { None, Locked, DisplayOff, Suspended, Battery, Saver };
+constexpr PauseReason powerPolicy(bool locked, bool displayOff, bool suspended,
+                                  bool onBattery, bool saver, bool allowBattery) {
+    if (locked) return PauseReason::Locked;
+    if (displayOff) return PauseReason::DisplayOff;
+    if (suspended) return PauseReason::Suspended;
+    if (onBattery && !allowBattery) return PauseReason::Battery;
+    if (saver && !allowBattery) return PauseReason::Saver;
+    return PauseReason::None;
+}
+static_assert(powerPolicy(false,false,false,true,true,true)==PauseReason::None);
+static_assert(powerPolicy(false,false,false,true,false,true)==PauseReason::None);
+static_assert(powerPolicy(false,false,false,true,false,false)==PauseReason::Battery);
+static_assert(powerPolicy(false,false,false,false,true,false)==PauseReason::Saver);
+static_assert(powerPolicy(true,false,false,true,true,true)==PauseReason::Locked);
+static_assert(powerPolicy(false,true,false,true,true,true)==PauseReason::DisplayOff);
+static_assert(powerPolicy(false,false,true,true,true,true)==PauseReason::Suspended);
+
+void policyMessage(const std::wstring& message) {
+    if (app.policyStatus == message || app.busy) return;
+    app.policyStatus = message;
+    status(message);
+}
 void policy() {
-    if (app.active.empty() || app.fault) { releasePlayer(); return; }
     SYSTEM_POWER_STATUS power{};
-    const bool onBattery = !GetSystemPowerStatus(&power) || power.ACLineStatus != 1;
-    const bool saver = power.SystemStatusFlag != 0;
-    const bool allowed = !app.locked && !app.displayOff && !app.suspended &&
-        !saver && (!onBattery || app.allowBattery);
+    const bool known = GetSystemPowerStatus(&power) != FALSE;
+    const int ac = known ? power.ACLineStatus : -1;
+    if (ac != app.lastAC && app.lastAC != -1) {
+        // A power-source transition may invalidate the graphics device.
+        // Allow one fresh attempt after a previously reported playback error.
+        if (app.fault) { app.fault = false; app.policyStatus.clear(); }
+    }
+    app.lastAC = ac;
+    if (app.active.empty() || app.fault) { releasePlayer(); return; }
+    const bool onBattery = !known || ac != 1;
+    const bool saver = known && power.SystemStatusFlag != 0;
+    const auto reason = powerPolicy(app.locked, app.displayOff, app.suspended, onBattery, saver, app.allowBattery);
+    const bool allowed = reason == PauseReason::None;
+    if (!allowed) {
+        switch (reason) {
+        case PauseReason::Locked: policyMessage(L"Paused: Windows session locked."); break;
+        case PauseReason::DisplayOff: policyMessage(L"Paused: display is off."); break;
+        case PauseReason::Suspended: policyMessage(L"Paused: Windows is sleeping."); break;
+        case PauseReason::Battery: policyMessage(L"Paused: battery animation is disabled."); break;
+        case PauseReason::Saver: policyMessage(L"Paused: Windows Battery Saver is enabled."); break;
+        default: break;
+        }
+    }
     if (!allowed) {
         if (app.player || app.wallpaper) releasePlayer();
         return;
     }
+    const bool covered = desktopCovered();
+    policyMessage(covered ? L"Paused: another window covers the desktop." :
+        (onBattery ? L"Battery playback enabled (uses extra power)." : L"Playback enabled on AC power."));
     if (app.player && IsWindow(app.wallpaper) && IsWindow(app.worker)) {
-        const bool covered = desktopCovered();
         app.player->setPaused(covered);
         if (covered) KillTimer(app.window, FrameTimer);
         else if (!app.frameTimerRunning) SetTimer(app.window, FrameTimer, 16, nullptr);
         app.frameTimerRunning = !covered;
         return;
     }
-    if (desktopCovered()) return;
+    if (covered) return;
     releasePlayer();
     app.worker = desktopWorker();
     RECT screen{};
@@ -358,6 +403,8 @@ void command(int id) {
         break;
     case Battery:
         app.allowBattery=SendMessageW(app.battery,BM_GETCHECK,0,0)==BST_CHECKED;
+        app.policyStatus.clear();
+        app.fault=false;
         save(L"Battery",app.allowBattery?L"1":L"0");
         status(app.allowBattery ? L"Battery animation enabled. It consumes additional power." : L"Battery saver mode enabled.");
         policy();
@@ -380,6 +427,8 @@ void quit() {
     releasePlayer();
     trayIcon(NIM_DELETE);
     if (app.power) UnregisterPowerSettingNotification(app.power);
+    if (app.saverPower) UnregisterPowerSettingNotification(app.saverPower);
+    if (app.acPower) UnregisterPowerSettingNotification(app.acPower);
     WTSUnRegisterSessionNotification(app.window);
     DestroyWindow(app.window);
 }
@@ -425,7 +474,7 @@ void makeControls() {
     control(L"BUTTON",L"Import MP4",WS_TABSTOP,Import,264,310,108,30);
     control(L"BUTTON",L"Delete",WS_TABSTOP,Remove,380,310,88,30);
     control(L"BUTTON",L"Stop / Cancel",WS_TABSTOP,Stop,476,310,132,30);
-    app.battery=control(L"BUTTON",L"Animate on battery (uses extra power)",WS_TABSTOP|BS_AUTOCHECKBOX,
+    app.battery=control(L"BUTTON",L"Animate on battery, even with Battery Saver (uses extra power)",WS_TABSTOP|BS_AUTOCHECKBOX,
         Battery,16,352,590,24);
     SendMessageW(app.battery,BM_SETCHECK,app.allowBattery?BST_CHECKED:BST_UNCHECKED,0);
     app.status=control(L"STATIC",L"Ready. Closing this window keeps LiveItUp in the tray.",
@@ -606,6 +655,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         app.tray=trayIcon(NIM_ADD);
         WTSRegisterSessionNotification(app.window,NOTIFY_FOR_THIS_SESSION);
         app.power=RegisterPowerSettingNotification(app.window,&GUID_CONSOLE_DISPLAY_STATE,DEVICE_NOTIFY_WINDOW_HANDLE);
+        app.saverPower=RegisterPowerSettingNotification(app.window,&GUID_POWER_SAVING_STATUS,DEVICE_NOTIFY_WINDOW_HANDLE);
+        app.acPower=RegisterPowerSettingNotification(app.window,&GUID_ACDC_POWER_SOURCE,DEVICE_NOTIFY_WINDOW_HANDLE);
         SetTimer(app.window,PolicyTimer,1000,nullptr);
         if (!app.startupLaunch || !app.tray) ShowWindow(app.window,SW_SHOW);
         MSG msg{};
