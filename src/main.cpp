@@ -586,7 +586,7 @@ int selfTest() {
     } catch(...) { return 7; }
 }
 
-int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& path,unsigned rotation,const fs::path& logPath) {
+int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& path,unsigned rotation,const fs::path& logPath, unsigned warmup, unsigned seconds, bool profile) {
     std::ofstream log(logPath,std::ios::trunc);
     if(!log)return 20;
     if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 21;
@@ -604,11 +604,15 @@ int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& pa
         ShowWindow(window,SW_SHOWNOACTIVATE);
         SetWindowPos(window,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         using Clock=std::chrono::steady_clock;
+        if (profile) memory_profile::output = &log;
+        memory_profile::stage("window_and_com");
         auto player=std::make_unique<Playback>(mode==L"lean",false,mode==L"dxva",mode==L"delta",rotation);
         player->open(window,path);
+        memory_profile::stage("renderer_open");
+        bool firstFrame = true;
         const auto start=Clock::now();
-        auto measure=start+std::chrono::seconds(3);
-        const auto finish=measure+std::chrono::seconds(12);
+        auto measure=start+std::chrono::seconds(warmup);
+        const auto finish=measure+std::chrono::seconds(seconds);
         uint64_t frames=0,ws=0,priv=0,samples=0,peak=0;
         FILETIME a{},b{},k{},u{};
         auto cpuTime=[&](){
@@ -625,7 +629,9 @@ int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& pa
             while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)throw std::runtime_error("Benchmark cancelled");TranslateMessage(&msg);DispatchMessageW(&msg);}
             const auto now=Clock::now();
             if(!measuring&&now>=measure){cpu0=cpuTime();measuring=true;}
-            if(player->draw(rotation)&&measuring){
+            const bool drew=player->draw(rotation);
+            if(drew && firstFrame){memory_profile::stage("first_present"); firstFrame=false;}
+            if(drew&&measuring){
                 const auto t=Clock::now();if(frames)gaps.push_back(std::chrono::duration<double,std::milli>(t-last).count());last=t;++frames;
             }
             if(measuring&&now>=sampleAt){
@@ -645,9 +651,14 @@ int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& pa
            <<"\nfps="<<frames/elapsed<<"\nmean_working_mib="<<(samples?double(ws)/samples/1048576:0)
            <<"\npeak_sampled_working_mib="<<double(peak)/1048576<<"\nmean_private_mib="<<(samples?double(priv)/samples/1048576:0)
            <<"\ncpu_one_core_percent="<<cpu<<"\np95_frame_gap_ms="<<(gaps.empty()?0:gaps[std::min(gaps.size()-1,gaps.size()*95/100)])
+           <<"\np99_frame_gap_ms="<<(gaps.empty()?0:gaps[std::min(gaps.size()-1,gaps.size()*99/100)])
            <<"\nmax_frame_gap_ms="<<(gaps.empty()?0:gaps.back())<<"\nac="<<int(power.ACLineStatus)<<"\n";
+        memory_profile::stage("steady");
+        memory_profile::residentPages();
         player.reset();
+        memory_profile::stage("released");
     }catch(const std::exception& error){log<<"error="<<error.what()<<"\n";rc=22;}
+    memory_profile::output=nullptr;
     if(window)DestroyWindow(window);
     CoUninitialize();
     return rc;
@@ -657,12 +668,24 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     int argc{};
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
-        if (argc == 6 && wcscmp(argv[1],L"--benchmark")==0) {
+        if (argc >= 2 && (wcscmp(argv[1],L"--benchmark")==0 || wcscmp(argv[1],L"--profile")==0)) {
+            if(argc!=6 && argc!=8){LocalFree(argv);return 23;}
+            const bool profile=wcscmp(argv[1],L"--profile")==0;
+            unsigned warmup=3, seconds=12;
+            if(argc==8){
+                auto duration=[](const wchar_t* s, unsigned& value){
+                    if(!*s || wcsspn(s,L"0123456789")!=wcslen(s))return false;
+                    const auto n=wcstoul(s,nullptr,10);
+                    if(n<1 || n>1800)return false;
+                    value=static_cast<unsigned>(n);return true;
+                };
+                if(!duration(argv[6],warmup)||!duration(argv[7],seconds)){LocalFree(argv);return 23;}
+            }
             const std::wstring mode(argv[2]), path(argv[3]), angle(argv[4]), log(argv[5]);
             LocalFree(argv);
             if(mode!=L"gpu" && mode!=L"dxva" && mode!=L"lean" && mode!=L"delta")return 23;
             if(angle.size()!=1||angle[0]<L'0'||angle[0]>L'3')return 23;
-            return benchmark(instance,mode,path,static_cast<unsigned>(angle[0]-L'0'),log);
+            return benchmark(instance,mode,path,static_cast<unsigned>(angle[0]-L'0'),log,warmup,seconds,profile);
         }
         if (argc == 2) {
             const std::wstring flag(argv[1]);

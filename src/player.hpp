@@ -1,6 +1,7 @@
 #pragma once
 #define NOMINMAX
 #include <windows.h>
+#include "memory_profile.hpp"
 #include <d3d11.h>
 #include <d3d10.h>
 #include <d3dcompiler.h>
@@ -91,6 +92,7 @@ class Player {
         check(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
             D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr, 0, D3D11_SDK_VERSION, &sd, &swap_, &device_, nullptr, &context_));
+        memory_profile::stage("d3d11_device_and_swap_chain");
         ComPtr<ID3D10Multithread> threading;
         if (SUCCEEDED(device_.As(&threading))) threading->SetMultithreadProtected(TRUE);
         ComPtr<ID3D11Texture2D> back;
@@ -170,7 +172,9 @@ public:
     void open(HWND hwnd, const std::wstring& path) {
         check(MFStartup(MF_VERSION));
         started_ = true;
+        memory_profile::stage("mf_startup");
         setup(hwnd);
+        memory_profile::stage("shaders_and_render_target");
         UINT token{};
         check(MFCreateDXGIDeviceManager(&token, &manager_));
         check(manager_->ResetDevice(device_.Get(), token));
@@ -184,6 +188,7 @@ public:
         check(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER,
             IID_PPV_ARGS(&factory)));
         check(factory->CreateInstance(0, attrs.Get(), &engine_));
+        memory_profile::stage("media_engine");
         check(engine_->SetMuted(TRUE));
         check(engine_->SetLoop(TRUE));
         check(engine_->SetAutoPlay(TRUE));

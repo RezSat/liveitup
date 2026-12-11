@@ -141,6 +141,7 @@ public:
     }
     void open(HWND hwnd,const std::wstring& path) {
         check(MFStartup(MF_VERSION)); started_=true;
+        memory_profile::stage("mf_startup");
         RECT r{};GetClientRect(hwnd,&r);
         screenW_=static_cast<UINT>(std::max(1L,r.right));
         screenH_=static_cast<UINT>(std::max(1L,r.bottom));
@@ -152,6 +153,7 @@ public:
         pp.Windowed=TRUE;pp.PresentationInterval=D3DPRESENT_INTERVAL_ONE;
         check(d3d_->CreateDeviceEx(D3DADAPTER_DEFAULT,D3DDEVTYPE_HAL,hwnd,
             D3DCREATE_MULTITHREADED|D3DCREATE_FPU_PRESERVE|D3DCREATE_HARDWARE_VERTEXPROCESSING,&pp,nullptr,&device_));
+        memory_profile::stage("d3d9_device_and_backbuffer");
         UINT token{};
         check(DXVA2CreateDirect3DDeviceManager9(&token,&manager_));
         check(manager_->ResetDevice(device_.Get(),token));
@@ -160,6 +162,7 @@ public:
         check(attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER,manager_.Get()));
         check(attrs->SetUINT32(MF_LOW_LATENCY,TRUE));
         check(MFCreateSourceReaderFromURL(path.c_str(),attrs.Get(),&reader_));
+        memory_profile::stage("compressed_source_reader");
         check(reader_->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS,FALSE));
         check(reader_->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM,TRUE));
         ComPtr<IMFMediaType> type;
@@ -167,7 +170,9 @@ public:
         check(type->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video));
         check(type->SetGUID(MF_MT_SUBTYPE,MFVideoFormat_NV12));
         check(reader_->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,nullptr,type.Get()));
+        memory_profile::stage("nv12_decoder_negotiated");
         updateFormat();
+        memory_profile::stage("rgb_textures");
         PROPVARIANT value{};
         if(SUCCEEDED(reader_->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE,MF_PD_DURATION,&value))) {
             if(value.vt==VT_UI8)duration_=static_cast<LONGLONG>(value.uhVal.QuadPart);
