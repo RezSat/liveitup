@@ -60,7 +60,9 @@ class DxvaPlayer {
         ComPtr<IMFMediaBuffer> buffer;
         check(pending_->GetBufferByIndex(0,&buffer));
         ComPtr<IDirect3DSurface9> surface;
-        check(MFGetService(buffer.Get(),MR_BUFFER_SERVICE,IID_PPV_ARGS(&surface)));
+        ComPtr<IMFGetService> service;
+        check(buffer.As(&service));
+        check(service->GetService(MR_BUFFER_SERVICE,IID_PPV_ARGS(&surface)));
         ComPtr<IDirect3DSurface9> dest;
         check(rgb_->GetSurfaceLevel(0,&dest));
         RECT src{0,0,static_cast<LONG>(w_),static_cast<LONG>(h_)};
