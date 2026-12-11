@@ -37,25 +37,47 @@ jobs:
           path: |
             LiveItUp-win-x64.zip
             LiveItUp-win-x64.sha256
-  candidate:
+  stable:
     needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: LiveItUp-win-x64
-      - name: Publish candidate
+      - uses: actions/checkout@v4
+      - name: Publish verified 0.1.5 release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          REV: ${{ github.sha }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            if gh release view v0.1.5-rc.1 >/dev/null 2>&1; then exit 0; fi
-            TAG=v0.1.5-rc.1
-          else
-            TAG="v0.1.5-rc.${GITHUB_RUN_NUMBER}"
-          fi
-          gh release create "$TAG" LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$REV" --prerelease --title "LiveItUp 0.1.5 release candidate" --notes "Windows x64 build and parser tests passed. Fixes battery opt-in being overridden by Windows Battery Saver, adds power notifications and pause reasons. Physical unplug test pending."
+          set -euo pipefail
+          if gh release view v0.1.5 >/dev/null 2>&1; then exit 0; fi
+          # Promote the hardware-verified binary, rather than silently replacing it with a rebuild.
+          mkdir -p promotion
+          gh release download v0.1.5-rc.1 --pattern LiveItUp-win-x64.zip --pattern LiveItUp-win-x64.sha256 --dir promotion
+          cd promotion
+          expected=$(tr -d '\r\n' < LiveItUp-win-x64.sha256)
+          printf '%s  %s\n' "${expected,,}" LiveItUp-win-x64.zip | sha256sum -c -
+          unzip -q LiveItUp-win-x64.zip -d package
+          printf '%s  %s\n' 40b01652cd7e64691be3af3fdb2da1801fb57105acee7448d3f139f3686a68e2 package/LiveItUp.exe | sha256sum -c -
+          cp ../README.md package/README.md
+          rm LiveItUp-win-x64.zip
+          (cd package && zip -q ../LiveItUp-win-x64.zip LiveItUp.exe LICENSE README.md)
+          sha256sum LiveItUp-win-x64.zip | cut -d ' ' -f 1 > LiveItUp-win-x64.sha256
+          cat > notes.md <<'EOF'
+          Recommended release for everyday use. Promotes the existing v0.1.5-rc.1 executable byte-for-byte, with refreshed usage documentation.
+
+          - Portable Windows x64 application; extract and run LiveItUp.exe.
+          - Public Pinterest video downloads, local MP4 import, rotation, and wallpaper library.
+          - System tray, optional launch at sign-in, and on-demand process cleanup.
+          - Battery Saver override when battery animation is explicitly enabled.
+
+          **Usage:** Extract to a writable folder such as Documents/LiveItUp. Select a video and click Set wallpaper. Stop wallpaper from the tray to return to the normal desktop. Back up Wallpapers/ before upgrading.
+
+          **Verification:** Windows build/self-test passed. The promoted binary was checked on the Dell Latitude 5400; the battery unplug fix was confirmed by the user. Idle memory after recovery was 14.2 MiB working set / 3.1 MiB private commit.
+
+          Active playback still uses substantially more memory. The under-25 MiB target and comparative battery-life performance remain unverified. Experimental 0.1.6 and 0.1.7 releases are not recommended for daily use.
+
+          The ZIP checksum is supplied alongside the download.
+          EOF
+          gh release create v0.1.5 LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$GITHUB_SHA" --latest --title "LiveItUp 0.1.5" --notes-file notes.md
