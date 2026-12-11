@@ -4,6 +4,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <wtsapi32.h>
+#include <dwmapi.h>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -28,6 +29,7 @@ struct App {
     std::atomic_bool cancel{false};
     std::wstring jobError;
     unsigned rotation{};
+    bool frameTimerRunning{};
     bool allowBattery{}, locked{}, displayOff{}, suspended{}, fault{}, busy{}, tray{};
     UINT taskbar{};
     HPOWERNOTIFY power{};
@@ -126,32 +128,50 @@ HWND desktopWorker() {
 
 void releasePlayer() {
     KillTimer(app.window, FrameTimer);
+    app.frameTimerRunning = false;
     app.player.reset();
     if (app.wallpaper && IsWindow(app.wallpaper)) DestroyWindow(app.wallpaper);
     app.wallpaper = nullptr;
     app.worker = nullptr;
 }
 
-bool desktopVisible() {
-    auto fg = GetForegroundWindow();
-    if (!fg) return true;
+bool desktopCovered() {
+    const auto fg = GetForegroundWindow();
+    if (!fg || fg == app.window || fg == app.wallpaper || fg == app.worker ||
+        IsIconic(fg) || !IsWindowVisible(fg)) return false;
     wchar_t name[80]{};
     GetClassNameW(fg, name, ARRAYSIZE(name));
-    return wcscmp(name,L"Progman")==0 || wcscmp(name,L"WorkerW")==0 ||
-           wcscmp(name,L"SHELLDLL_DefView")==0;
+    if (wcscmp(name,L"Progman")==0 || wcscmp(name,L"WorkerW")==0 ||
+        wcscmp(name,L"SHELLDLL_DefView")==0 || wcscmp(name,L"Shell_TrayWnd")==0) return false;
+    RECT window{};
+    if (FAILED(DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &window, sizeof(window))) &&
+        !GetWindowRect(fg, &window)) return false;
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+    const auto& screen = monitor.rcWork;
+    return window.left <= screen.left + 2 && window.top <= screen.top + 2 &&
+           window.right >= screen.right - 2 && window.bottom >= screen.bottom - 2;
 }
 void policy() {
     if (app.active.empty() || app.fault) { releasePlayer(); return; }
     SYSTEM_POWER_STATUS power{};
     const bool onBattery = !GetSystemPowerStatus(&power) || power.ACLineStatus != 1;
     const bool saver = power.SystemStatusFlag != 0;
-    const bool allowed = !app.locked && !app.displayOff && !app.suspended && desktopVisible() &&
+    const bool allowed = !app.locked && !app.displayOff && !app.suspended &&
         !saver && (!onBattery || app.allowBattery);
     if (!allowed) {
         if (app.player || app.wallpaper) releasePlayer();
         return;
     }
-    if (app.player && IsWindow(app.wallpaper) && IsWindow(app.worker)) return;
+    if (app.player && IsWindow(app.wallpaper) && IsWindow(app.worker)) {
+        const bool covered = desktopCovered();
+        app.player->setPaused(covered);
+        if (covered) KillTimer(app.window, FrameTimer);
+        else if (!app.frameTimerRunning) SetTimer(app.window, FrameTimer, 16, nullptr);
+        app.frameTimerRunning = !covered;
+        return;
+    }
+    if (desktopCovered()) return;
     releasePlayer();
     app.worker = desktopWorker();
     RECT screen{};
@@ -163,7 +183,8 @@ void policy() {
     if (!app.wallpaper) throw std::runtime_error("Could not create wallpaper window");
     app.player = std::make_unique<Player>();
     app.player->open(app.wallpaper, app.active.wstring());
-    SetTimer(app.window, FrameTimer, 67, nullptr);
+    SetTimer(app.window, FrameTimer, 16, nullptr);
+    app.frameTimerRunning = true;
 }
 void failed(const std::exception& e) {
     app.fault = true;
@@ -306,7 +327,7 @@ bool trayIcon(DWORD action) {
     ni.cbSize=sizeof(ni); ni.hWnd=app.window; ni.uID=1;
     ni.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;
     ni.uCallbackMessage=Tray;
-    ni.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
+    ni.hIcon=LoadIconW(app.instance, MAKEINTRESOURCEW(101));
     wcscpy_s(ni.szTip,L"LiveItUp - open wallpaper library");
     return Shell_NotifyIconW(action,&ni)!=FALSE;
 }
@@ -475,7 +496,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int) {
         if(!RegisterClassW(&wc)) throw std::runtime_error("Cannot register wallpaper window");
         wc.lpfnWndProc=windowProc; wc.lpszClassName=L"LiveItUpMain";
         wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
-        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW); wc.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
+        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW); wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(101));
         if(!RegisterClassW(&wc)) throw std::runtime_error("Cannot register app window");
         RECT bounds{0,0,624,440};
         const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
