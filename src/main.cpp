@@ -1,0 +1,502 @@
+#include "player.hpp"
+#include "media.hpp"
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <wtsapi32.h>
+#include <memory>
+#include <thread>
+#include <vector>
+#include <sstream>
+#include <iomanip>
+#include <cwctype>
+
+namespace fs = std::filesystem;
+enum { Link = 101, Download, Import, Library, Apply, Rotate, Remove, Stop, Battery, ProgressBar, Status, Total };
+constexpr UINT Tray = WM_APP + 1, Progress = WM_APP + 2, Complete = WM_APP + 3;
+constexpr UINT_PTR PolicyTimer = 1, FrameTimer = 2;
+
+struct App {
+    HWND window{}, wallpaper{}, worker{};
+    HWND edit{}, list{}, bar{}, status{}, total{}, battery{};
+    HINSTANCE instance{};
+    HFONT font{};
+    std::vector<fs::path> files;
+    fs::path folder, settings, active;
+    std::unique_ptr<Player> player;
+    std::thread job;
+    std::atomic_bool cancel{false};
+    std::wstring jobError;
+    unsigned rotation{};
+    bool allowBattery{}, locked{}, displayOff{}, suspended{}, fault{}, busy{}, tray{};
+    UINT taskbar{};
+    HPOWERNOTIFY power{};
+} app;
+
+void status(const std::wstring& text) { SetWindowTextW(app.status, text.c_str()); }
+
+std::wstring sizeText(unsigned long long bytes) {
+    std::wostringstream s;
+    s << std::fixed << std::setprecision(1);
+    if (bytes < 1024) s << bytes << L" B";
+    else if (bytes < 1024ull*1024) s << bytes / 1024.0 << L" KB";
+    else s << bytes / (1024.0*1024) << L" MB";
+    return s.str();
+}
+
+void save(const wchar_t* key, const std::wstring& value) {
+    if (!WritePrivateProfileStringW(L"LiveItUp", key, value.c_str(), app.settings.c_str()))
+        throw std::runtime_error("Could not save settings");
+}
+std::wstring setting(const wchar_t* key, const wchar_t* fallback = L"") {
+    wchar_t result[512]{};
+    GetPrivateProfileStringW(L"LiveItUp", key, fallback, result, ARRAYSIZE(result), app.settings.c_str());
+    return result;
+}
+unsigned rotationOf(const fs::path& p) {
+    return GetPrivateProfileIntW(L"Rotation", p.filename().c_str(), 0, app.settings.c_str()) % 4;
+}
+void setRotation(const fs::path& p, unsigned value) {
+    if (!WritePrivateProfileStringW(L"Rotation", p.filename().c_str(), std::to_wstring(value).c_str(), app.settings.c_str()))
+        throw std::runtime_error("Could not save rotation");
+}
+
+void refresh(const fs::path& select = {}) {
+    app.files.clear();
+    SendMessageW(app.list, LB_RESETCONTENT, 0, 0);
+    unsigned long long total = 0;
+    for (const auto& entry : fs::directory_iterator(app.folder)) {
+        if (entry.is_regular_file() && !entry.is_symlink() && entry.path().extension() == L".mp4")
+            app.files.push_back(entry.path());
+    }
+    std::sort(app.files.begin(), app.files.end());
+    int selected = -1;
+    for (size_t i = 0; i < app.files.size(); ++i) {
+        const auto& p = app.files[i];
+        const auto bytes = media::allocated(p);
+        total += bytes;
+        std::wstring row = (p == app.active ? L"[Active] " : L"") + p.stem().wstring() +
+            L"   |   " + sizeText(bytes) + L"   |   " + std::to_wstring(rotationOf(p)*90) + L" deg";
+        SendMessageW(app.list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
+        if (p == select) selected = static_cast<int>(i);
+    }
+    if (selected >= 0) SendMessageW(app.list, LB_SETCURSEL, selected, 0);
+    else if (!app.files.empty()) SendMessageW(app.list, LB_SETCURSEL, 0, 0);
+    SetWindowTextW(app.total, (L"Library: " + std::to_wstring(app.files.size()) +
+        L" videos / " + sizeText(total) + L" stored").c_str());
+}
+
+fs::path selection() {
+    auto i = SendMessageW(app.list, LB_GETCURSEL, 0, 0);
+    if (i == LB_ERR || static_cast<size_t>(i) >= app.files.size())
+        throw std::runtime_error("Select a wallpaper first");
+    return app.files[static_cast<size_t>(i)];
+}
+fs::path newPath() {
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    wchar_t name[80]{};
+    swprintf_s(name, L"Wallpaper-%04u%02u%02u-%02u%02u%02u", t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond);
+    fs::path p = app.folder / (std::wstring(name) + L".mp4");
+    for (unsigned n=2; fs::exists(p) || fs::exists(p.wstring()+L".part"); ++n)
+        p = app.folder / (std::wstring(name) + L"-" + std::to_wstring(n) + L".mp4");
+    return p;
+}
+
+BOOL CALLBACK findWorker(HWND hwnd, LPARAM data) {
+    if (!FindWindowExW(hwnd, nullptr, L"SHELLDLL_DefView", nullptr)) return TRUE;
+    auto worker = FindWindowExW(nullptr, hwnd, L"WorkerW", nullptr);
+    if (!worker) return TRUE;
+    *reinterpret_cast<HWND*>(data) = worker;
+    return FALSE;
+}
+HWND desktopWorker() {
+    auto progman = FindWindowW(L"Progman", nullptr);
+    if (!progman) throw std::runtime_error("Windows desktop is unavailable");
+    HWND worker{};
+    EnumWindows(findWorker, reinterpret_cast<LPARAM>(&worker));
+    if (!worker) {
+        DWORD_PTR result{};
+        SendMessageTimeoutW(progman, 0x052c, 0, 0, SMTO_ABORTIFHUNG, 1000, &result);
+        EnumWindows(findWorker, reinterpret_cast<LPARAM>(&worker));
+    }
+    if (!worker) throw std::runtime_error("Desktop wallpaper layer not found");
+    return worker;
+}
+
+void releasePlayer() {
+    KillTimer(app.window, FrameTimer);
+    app.player.reset();
+    if (app.wallpaper && IsWindow(app.wallpaper)) DestroyWindow(app.wallpaper);
+    app.wallpaper = nullptr;
+    app.worker = nullptr;
+}
+
+bool desktopVisible() {
+    auto fg = GetForegroundWindow();
+    if (!fg) return true;
+    wchar_t name[80]{};
+    GetClassNameW(fg, name, ARRAYSIZE(name));
+    return wcscmp(name,L"Progman")==0 || wcscmp(name,L"WorkerW")==0 ||
+           wcscmp(name,L"SHELLDLL_DefView")==0;
+}
+void policy() {
+    if (app.active.empty() || app.fault) { releasePlayer(); return; }
+    SYSTEM_POWER_STATUS power{};
+    const bool onBattery = !GetSystemPowerStatus(&power) || power.ACLineStatus != 1;
+    const bool saver = power.SystemStatusFlag != 0;
+    const bool allowed = !app.locked && !app.displayOff && !app.suspended && desktopVisible() &&
+        !saver && (!onBattery || app.allowBattery);
+    if (!allowed) {
+        if (app.player) releasePlayer();
+        return;
+    }
+    if (app.player && IsWindow(app.wallpaper) && IsWindow(app.worker)) return;
+    releasePlayer();
+    app.worker = desktopWorker();
+    RECT screen{};
+    GetClientRect(app.worker, &screen);
+    if (screen.right <= 0 || screen.bottom <= 0) throw std::runtime_error("Desktop has no drawable area");
+    app.wallpaper = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"LiveItUpWallpaper", L"",
+        WS_CHILD | WS_CLIPSIBLINGS, 0, 0, screen.right, screen.bottom,
+        app.worker, nullptr, app.instance, nullptr);
+    if (!app.wallpaper) throw std::runtime_error("Could not create wallpaper window");
+    app.player = std::make_unique<Player>();
+    app.player->open(app.wallpaper, app.active.wstring());
+    SetTimer(app.window, FrameTimer, 67, nullptr);
+}
+void failed(const std::exception& e) {
+    app.fault = true;
+    releasePlayer();
+    status(L"Playback stopped: " + media::wide(e.what()));
+    if (!IsWindowVisible(app.window)) {
+        ShowWindow(app.window, SW_SHOW);
+        SetForegroundWindow(app.window);
+    }
+}
+
+void startJob(std::wstring url, fs::path local = {}) {
+    if (app.busy) throw std::runtime_error("A download is already running");
+    const auto path = newPath();
+    app.cancel = false;
+    app.jobError.clear();
+    app.busy = true;
+    SendMessageW(app.bar, PBM_SETPOS, 0, 0);
+    SendMessageW(app.bar, PBM_SETMARQUEE, TRUE, 40);
+    status(local.empty() ? L"Finding video on Pinterest..." : L"Importing local video...");
+    for (int id : {Download, Import, Remove}) EnableWindow(GetDlgItem(app.window,id), FALSE);
+    try {
+        app.job = std::thread([url = std::move(url), local = std::move(local), path] {
+            try {
+                auto progress = [](unsigned n){ PostMessageW(app.window, Progress, n, 0); };
+                if (local.empty()) media::download(url, path, app.cancel, progress);
+                else {
+                    const auto size = fs::file_size(local);
+                    if (size > media::maxVideo || !media::validMp4(local))
+                        throw std::runtime_error("Use an MP4 smaller than 100 MB");
+                    const fs::path temp(path.wstring()+L".part");
+                    try {
+                        std::ifstream in(local, std::ios::binary);
+                        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+                        if (!in || !out) throw std::runtime_error("Cannot open file");
+                        char buffer[32768];
+                        unsigned long long copied=0;
+                        while (in && !app.cancel) {
+                            in.read(buffer,sizeof(buffer));
+                            auto n=in.gcount();
+                            if (n<=0) break;
+                            copied+=n;
+                            if (copied > media::maxVideo) throw std::runtime_error("File exceeds limit");
+                            out.write(buffer,n);
+                            if (!out) throw std::runtime_error("Disk write failed");
+                            progress(static_cast<unsigned>(std::min(99ull,copied*100/size)));
+                        }
+                        out.close();
+                        if (app.cancel || !out || copied!=size || !media::validMp4(temp))
+                            throw std::runtime_error(app.cancel ? "Cancelled" : "Incomplete import");
+                        media::compress(temp);
+                        fs::rename(temp,path);
+                        progress(100);
+                    } catch (...) {
+                        std::error_code ec; fs::remove(temp,ec); throw;
+                    }
+                }
+            } catch (const std::exception& e) { app.jobError = media::wide(e.what()); }
+            PostMessageW(app.window, Complete, 0, 0);
+        });
+    } catch (...) {
+        app.busy = false;
+        for (int id : {Download, Import, Remove}) EnableWindow(GetDlgItem(app.window,id), TRUE);
+        SendMessageW(app.bar, PBM_SETMARQUEE, FALSE, 0);
+        throw;
+    }
+}
+void importFile() {
+    wchar_t path[32768]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize=sizeof(ofn); ofn.hwndOwner=app.window;
+    ofn.lpstrFilter=L"MP4 video (*.mp4)\0*.mp4\0\0";
+    ofn.lpstrFile=path; ofn.nMaxFile=ARRAYSIZE(path);
+    ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&ofn)) startJob(L"",path);
+}
+void stop() {
+    releasePlayer();
+    app.active.clear(); app.fault=false;
+    save(L"Active",L"");
+    refresh();
+    status(L"Live wallpaper stopped. Original Windows wallpaper restored.");
+}
+void command(int id) {
+    switch (id) {
+    case Download: {
+        wchar_t url[4096]{};
+        GetWindowTextW(app.edit,url,ARRAYSIZE(url));
+        media::address(url);
+        startJob(url);
+        break;
+    }
+    case Import: importFile(); break;
+    case Apply: {
+        auto p=selection();
+        releasePlayer();
+        app.active=p; app.rotation=rotationOf(p); app.fault=false;
+        save(L"Active",p.filename().wstring());
+        refresh(p);
+        status(L"Selected. Animation runs only on an eligible visible desktop.");
+        ShowWindow(app.window,SW_HIDE);
+        policy();
+        break;
+    }
+    case Rotate: {
+        auto p=selection();
+        const auto r=(rotationOf(p)+1)%4;
+        setRotation(p,r);
+        if (p==app.active) app.rotation=r;
+        refresh(p);
+        status(L"Rotation saved. Apply to see it on the desktop.");
+        break;
+    }
+    case Remove: {
+        auto p=selection();
+        if (MessageBoxW(app.window,L"Delete this downloaded video?",L"LiveItUp",MB_YESNO|MB_ICONQUESTION)!=IDYES) break;
+        if (p==app.active) stop();
+        if (!fs::remove(p)) throw std::runtime_error("File was not removed");
+        WritePrivateProfileStringW(L"Rotation",p.filename().c_str(),nullptr,app.settings.c_str());
+        refresh();
+        status(L"Wallpaper deleted.");
+        break;
+    }
+    case Stop:
+        if (app.busy) { app.cancel=true; status(L"Cancelling download..."); }
+        else stop();
+        break;
+    case Battery:
+        app.allowBattery=SendMessageW(app.battery,BM_GETCHECK,0,0)==BST_CHECKED;
+        save(L"Battery",app.allowBattery?L"1":L"0");
+        status(app.allowBattery ? L"Battery animation enabled. It consumes additional power." : L"Battery saver mode enabled.");
+        policy();
+        break;
+    }
+}
+bool trayIcon(DWORD action) {
+    NOTIFYICONDATAW ni{};
+    ni.cbSize=sizeof(ni); ni.hWnd=app.window; ni.uID=1;
+    ni.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;
+    ni.uCallbackMessage=Tray;
+    ni.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
+    wcscpy_s(ni.szTip,L"LiveItUp - open wallpaper library");
+    return Shell_NotifyIconW(action,&ni)!=FALSE;
+}
+void showLibrary() { ShowWindow(app.window,SW_SHOW); SetForegroundWindow(app.window); }
+void quit() {
+    app.cancel=true;
+    if (app.job.joinable()) app.job.join();
+    releasePlayer();
+    trayIcon(NIM_DELETE);
+    if (app.power) UnregisterPowerSettingNotification(app.power);
+    WTSUnRegisterSessionNotification(app.window);
+    DestroyWindow(app.window);
+}
+HWND control(const wchar_t* cls,const wchar_t* text,DWORD style,int id,int x,int y,int w,int h,DWORD ex=0) {
+    auto hwnd=CreateWindowExW(ex,cls,text,WS_CHILD|WS_VISIBLE|style,x,y,w,h,
+        app.window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),app.instance,nullptr);
+    SendMessageW(hwnd,WM_SETFONT,reinterpret_cast<WPARAM>(app.font),TRUE);
+    return hwnd;
+}
+void makeControls() {
+    app.font=static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    control(L"STATIC",L"LiveItUp  /  Wallpaper library",0,0,16,14,580,22);
+    control(L"STATIC",L"Public Pinterest pin or direct MP4 link",0,0,16,46,600,18);
+    app.edit=control(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,Link,16,68,470,27,WS_EX_CLIENTEDGE);
+    SendMessageW(app.edit,EM_SETLIMITTEXT,4095,0);
+    control(L"BUTTON",L"Download",WS_TABSTOP,Download,494,68,114,27);
+    app.bar=control(PROGRESS_CLASSW,L"",PBS_MARQUEE,ProgressBar,16,103,592,13);
+    app.total=control(L"STATIC",L"",0,Total,16,128,592,20);
+    app.list=control(L"LISTBOX",L"",WS_TABSTOP|WS_VSCROLL|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT,
+        Library,16,150,592,150,WS_EX_CLIENTEDGE);
+    control(L"BUTTON",L"Set wallpaper",WS_TABSTOP,Apply,16,310,116,30);
+    control(L"BUTTON",L"Rotate 90 deg",WS_TABSTOP,Rotate,140,310,116,30);
+    control(L"BUTTON",L"Import MP4",WS_TABSTOP,Import,264,310,108,30);
+    control(L"BUTTON",L"Delete",WS_TABSTOP,Remove,380,310,88,30);
+    control(L"BUTTON",L"Stop / Cancel",WS_TABSTOP,Stop,476,310,132,30);
+    app.battery=control(L"BUTTON",L"Animate on battery (uses extra power)",WS_TABSTOP|BS_AUTOCHECKBOX,
+        Battery,16,352,590,24);
+    SendMessageW(app.battery,BM_SETCHECK,app.allowBattery?BST_CHECKED:BST_UNCHECKED,0);
+    app.status=control(L"STATIC",L"Ready. Closing this window keeps LiveItUp in the tray.",
+        SS_LEFT,Status,16,382,592,48);
+    refresh(app.active);
+}
+LRESULT CALLBACK wallProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
+    if (msg==WM_ERASEBKGND) return 1;
+    if (msg==WM_NCHITTEST) return HTTRANSPARENT;
+    return DefWindowProcW(hwnd,msg,w,l);
+}
+LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
+    try {
+        if (msg==app.taskbar && app.taskbar) { app.tray=trayIcon(NIM_ADD); releasePlayer(); return 0; }
+        switch(msg) {
+        case WM_COMMAND: command(LOWORD(w)); return 0;
+        case WM_TIMER:
+            try {
+                if (w==PolicyTimer) policy();
+                else if (w==FrameTimer && app.player && app.player->draw(app.rotation) && !IsWindowVisible(app.wallpaper))
+                    ShowWindow(app.wallpaper,SW_SHOWNOACTIVATE);
+            } catch (const std::exception& e) { failed(e); }
+            return 0;
+        case Progress:
+            SendMessageW(app.bar,PBM_SETMARQUEE,FALSE,0);
+            SetWindowLongPtrW(app.bar,GWL_STYLE,GetWindowLongPtrW(app.bar,GWL_STYLE)&~PBS_MARQUEE);
+            SendMessageW(app.bar,PBM_SETPOS,w,0);
+            status(L"Downloading / importing: "+std::to_wstring(w)+L"%");
+            return 0;
+        case Complete:
+            if (app.job.joinable()) app.job.join();
+            app.busy=false;
+            SendMessageW(app.bar,PBM_SETMARQUEE,FALSE,0);
+            SendMessageW(app.bar,PBM_SETPOS,app.jobError.empty()?100:0,0);
+            for (int id : {Download,Import,Remove}) EnableWindow(GetDlgItem(hwnd,id),TRUE);
+            refresh();
+            status(app.jobError.empty()?L"Video saved. Select it and set wallpaper.":app.jobError);
+            return 0;
+        case Tray:
+            if (l==WM_LBUTTONUP || l==WM_LBUTTONDBLCLK) showLibrary();
+            if (l==WM_RBUTTONUP || l==WM_CONTEXTMENU) {
+                POINT p{}; GetCursorPos(&p);
+                HMENU menu=CreatePopupMenu();
+                AppendMenuW(menu,MF_STRING,1,L"Open library");
+                AppendMenuW(menu,MF_STRING,2,L"Stop wallpaper");
+                AppendMenuW(menu,MF_STRING,3,L"Exit");
+                SetForegroundWindow(hwnd);
+                int choice=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,hwnd,nullptr);
+                DestroyMenu(menu);
+                PostMessageW(hwnd,WM_NULL,0,0);
+                if(choice==1) showLibrary();
+                if(choice==2) stop();
+                if(choice==3) quit();
+            }
+            return 0;
+        case WM_WTSSESSION_CHANGE:
+            if(w==WTS_SESSION_LOCK) {app.locked=true; releasePlayer();}
+            if(w==WTS_SESSION_UNLOCK) app.locked=false;
+            return 0;
+        case WM_POWERBROADCAST:
+            if(w==PBT_APMSUSPEND) {app.suspended=true; releasePlayer();}
+            if(w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND) app.suspended=false;
+            if(w==PBT_POWERSETTINGCHANGE && l) {
+                auto p=reinterpret_cast<POWERBROADCAST_SETTING*>(l);
+                if(p->PowerSetting==GUID_CONSOLE_DISPLAY_STATE && p->DataLength>=sizeof(DWORD)) {
+                    DWORD state{}; memcpy(&state,p->Data,sizeof(state));
+                    app.displayOff=state==0;
+                }
+            }
+            policy();
+            return TRUE;
+        case WM_DISPLAYCHANGE: releasePlayer(); return 0;
+        case WM_CLOSE: if(app.tray) ShowWindow(hwnd,SW_HIDE); else quit(); return 0;
+        case WM_DESTROY: PostQuitMessage(0); return 0;
+        }
+    } catch (const std::exception& e) { status(media::wide(e.what())); }
+    return DefWindowProcW(hwnd,msg,w,l);
+}
+
+int selfTest() {
+    try {
+        const auto urls=media::candidates(R"({"url":"https:\/\/v1.pinimg.com\/videos\/a.mp4","bad":"https://pinimg.com.evil.test/b.mp4","dup":"https://v1.pinimg.com/videos/a.mp4","hls":"https://v1.pinimg.com/a.m3u8"})");
+        if(urls.size()!=1 || urls[0]!=L"https://v1.pinimg.com/videos/a.mp4") return 1;
+        if(media::isMp4(media::address(L"https://www.pinterest.com/pin/123/"))) return 2;
+        if(!media::isMp4(media::address(L"https://v1.pinimg.com/a.mp4?x=1"))) return 3;
+        try { media::address(L"https://pinterest.com.evil.test/pin/123"); return 4; } catch(const std::runtime_error&) {}
+        try { media::address(L"http://v1.pinimg.com/a.mp4"); return 5; } catch(const std::runtime_error&) {}
+        try { media::address(L"https://v1.pinimg.com:444/a.mp4"); return 6; } catch(const std::runtime_error&) {}
+        return 0;
+    } catch(...) { return 7; }
+}
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int) {
+    if(wcscmp(cmd,L"--self-test")==0) return selfTest();
+    if(wcscmp(cmd,L"--version")==0) return 0;
+    HANDLE mutex=CreateMutexW(nullptr,TRUE,L"Local\\LiveItUp.SingleInstance");
+    if(!mutex) return 1;
+    if(GetLastError()==ERROR_ALREADY_EXISTS) {
+        CloseHandle(mutex);
+        auto existing=FindWindowW(L"LiveItUpMain",nullptr);
+        if(existing){ShowWindow(existing,SW_SHOW);SetForegroundWindow(existing);}
+        return 0;
+    }
+    if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) {CloseHandle(mutex);return 1;}
+    int result=0;
+    try {
+        SetProcessDPIAware();
+        app.instance=instance;
+        wchar_t exe[32768]{};
+        DWORD length=GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
+        if(!length || length>=ARRAYSIZE(exe)) throw std::runtime_error("Cannot locate executable");
+        app.folder=fs::path(exe).parent_path()/L"Wallpapers";
+        fs::create_directories(app.folder);
+        app.settings=app.folder/L"settings.ini";
+        for(const auto& p:fs::directory_iterator(app.folder))
+            if(p.is_regular_file() && p.path().extension()==L".part") {
+                std::error_code ec; fs::remove(p.path(),ec);
+            }
+        auto saved=fs::path(setting(L"Active"));
+        if(!saved.empty() && saved==saved.filename() && saved.extension()==L".mp4" &&
+            fs::is_regular_file(app.folder/saved)) app.active=app.folder/saved;
+        app.rotation=app.active.empty()?0:rotationOf(app.active);
+        app.allowBattery=setting(L"Battery",L"0")==L"1";
+        INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_PROGRESS_CLASS|ICC_STANDARD_CLASSES};
+        InitCommonControlsEx(&controls);
+        WNDCLASSW wc{};
+        wc.hInstance=instance; wc.lpfnWndProc=wallProc; wc.lpszClassName=L"LiveItUpWallpaper";
+        wc.hbrBackground=static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+        if(!RegisterClassW(&wc)) throw std::runtime_error("Cannot register wallpaper window");
+        wc.lpfnWndProc=windowProc; wc.lpszClassName=L"LiveItUpMain";
+        wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
+        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW); wc.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
+        if(!RegisterClassW(&wc)) throw std::runtime_error("Cannot register app window");
+        RECT bounds{0,0,624,440};
+        const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
+        AdjustWindowRect(&bounds,style,FALSE);
+        app.window=CreateWindowW(wc.lpszClassName,L"LiveItUp",style,
+            CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
+            nullptr,nullptr,instance,nullptr);
+        if(!app.window) throw std::runtime_error("Cannot open window");
+        makeControls();
+        app.taskbar=RegisterWindowMessageW(L"TaskbarCreated");
+        app.tray=trayIcon(NIM_ADD);
+        WTSRegisterSessionNotification(app.window,NOTIFY_FOR_THIS_SESSION);
+        app.power=RegisterPowerSettingNotification(app.window,&GUID_CONSOLE_DISPLAY_STATE,DEVICE_NOTIFY_WINDOW_HANDLE);
+        SetTimer(app.window,PolicyTimer,1000,nullptr);
+        ShowWindow(app.window,SW_SHOW);
+        MSG msg{};
+        while(GetMessageW(&msg,nullptr,0,0)>0) {
+            if(!IsDialogMessageW(app.window,&msg)) {TranslateMessage(&msg);DispatchMessageW(&msg);}
+        }
+    } catch(const std::exception& e) {
+        MessageBoxW(nullptr,media::wide(e.what()).c_str(),L"LiveItUp",MB_OK|MB_ICONERROR);
+        result=1;
+    }
+    releasePlayer();
+    CoUninitialize();
+    CloseHandle(mutex);
+    return result;
+}
