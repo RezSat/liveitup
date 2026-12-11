@@ -1,4 +1,6 @@
 #include "cache_player.hpp"
+#include "dxva_player.hpp"
+#include <chrono>
 #include "media.hpp"
 #include "processes.hpp"
 #include <commctrl.h>
@@ -22,21 +24,26 @@ class Playback {
     std::unique_ptr<Player> gpu_;
     std::unique_ptr<LeanPlayer> lean_;
     std::unique_ptr<CachePlayer> cache_;
+    std::unique_ptr<DxvaPlayer> dxva_;
 public:
-    explicit Playback(bool lean, bool cached) {
-        if (cached) cache_ = std::make_unique<CachePlayer>();
+    explicit Playback(bool lean, bool cached, bool dxva = false) {
+        if (dxva) dxva_ = std::make_unique<DxvaPlayer>();
+        else if (cached) cache_ = std::make_unique<CachePlayer>();
         else if (lean) lean_ = std::make_unique<LeanPlayer>();
         else gpu_ = std::make_unique<Player>();
     }
     void open(HWND hwnd, const std::wstring& path) {
-        if (cache_) cache_->open(hwnd, path);
+        if (dxva_) dxva_->open(hwnd,path);
+        else if (cache_) cache_->open(hwnd, path);
         else if (lean_) lean_->open(hwnd, path); else gpu_->open(hwnd, path);
     }
     void setPaused(bool paused) {
-        if (cache_) cache_->setPaused(paused);
+        if (dxva_) dxva_->setPaused(paused);
+        else if (cache_) cache_->setPaused(paused);
         else if (lean_) lean_->setPaused(paused); else gpu_->setPaused(paused);
     }
     bool draw(unsigned rotation) {
+        if (dxva_) return dxva_->draw(rotation);
         if (cache_) return cache_->draw(rotation);
         return lean_ ? lean_->draw(rotation) : gpu_->draw(rotation);
     }
@@ -50,7 +57,7 @@ struct App {
     std::vector<fs::path> files;
     fs::path folder, settings, active;
     std::unique_ptr<Playback> player;
-    bool lean{}, cacheMode{}, startupLaunch{};
+    bool lean{}, cacheMode{}, dxvaMode{}, startupLaunch{};
     std::thread job;
     std::atomic_bool cancel{false};
     std::wstring jobError;
@@ -254,7 +261,7 @@ void policy() {
         WS_CHILD | WS_CLIPSIBLINGS, 0, 0, screen.right, screen.bottom,
         app.worker, nullptr, app.instance, nullptr);
     if (!app.wallpaper) throw std::runtime_error("Could not create wallpaper window");
-    app.player = std::make_unique<Playback>(app.lean, app.cacheMode);
+    app.player = std::make_unique<Playback>(app.lean, app.cacheMode, app.dxvaMode);
     app.player->open(app.wallpaper, app.active.wstring());
     SetTimer(app.window, FrameTimer, 16, nullptr);
     app.frameTimerRunning = true;
@@ -571,10 +578,85 @@ int selfTest() {
         return 0;
     } catch(...) { return 7; }
 }
+
+int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& path,unsigned rotation,const fs::path& logPath) {
+    std::ofstream log(logPath,std::ios::trunc);
+    if(!log)return 20;
+    if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 21;
+    HWND window{};
+    int rc=0;
+    try {
+        SetProcessDPIAware();
+        WNDCLASSW wc{};
+        wc.hInstance=instance;wc.lpfnWndProc=wallProc;wc.lpszClassName=L"LiveItUpBenchmark";
+        if(!RegisterClassW(&wc))throw std::runtime_error("Benchmark class registration failed");
+        const int width=GetSystemMetrics(SM_CXSCREEN),height=GetSystemMetrics(SM_CYSCREEN);
+        window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,wc.lpszClassName,L"LiveItUp benchmark",
+            WS_POPUP,0,0,width,height,nullptr,nullptr,instance,nullptr);
+        if(!window)throw std::runtime_error("Benchmark window creation failed");
+        ShowWindow(window,SW_SHOWNOACTIVATE);
+        SetWindowPos(window,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        using Clock=std::chrono::steady_clock;
+        auto player=std::make_unique<Playback>(mode==L"lean",false,mode==L"dxva");
+        player->open(window,path);
+        const auto start=Clock::now();
+        auto measure=start+std::chrono::seconds(3);
+        const auto finish=measure+std::chrono::seconds(12);
+        uint64_t frames=0,ws=0,priv=0,samples=0,peak=0;
+        FILETIME a{},b{},k{},u{};
+        auto cpuTime=[&](){
+            GetProcessTimes(GetCurrentProcess(),&a,&b,&k,&u);
+            ULARGE_INTEGER x{},y{};x.LowPart=k.dwLowDateTime;x.HighPart=k.dwHighDateTime;
+            y.LowPart=u.dwLowDateTime;y.HighPart=u.dwHighDateTime;return x.QuadPart+y.QuadPart;
+        };
+        uint64_t cpu0=0; bool measuring=false;
+        auto sampleAt=measure;
+        std::vector<double> gaps;
+        Clock::time_point last{};
+        while(Clock::now()<finish){
+            MSG msg{};
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)throw std::runtime_error("Benchmark cancelled");TranslateMessage(&msg);DispatchMessageW(&msg);}
+            const auto now=Clock::now();
+            if(!measuring&&now>=measure){cpu0=cpuTime();measuring=true;}
+            if(player->draw(rotation)&&measuring){
+                const auto t=Clock::now();if(frames)gaps.push_back(std::chrono::duration<double,std::milli>(t-last).count());last=t;++frames;
+            }
+            if(measuring&&now>=sampleAt){
+                PROCESS_MEMORY_COUNTERS_EX m{};m.cb=sizeof(m);
+                if(K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),sizeof(m))){
+                    ws+=m.WorkingSetSize;priv+=m.PrivateUsage;peak=std::max<uint64_t>(peak,m.WorkingSetSize);++samples;
+                }
+                sampleAt=now+std::chrono::milliseconds(500);
+            }
+            MsgWaitForMultipleObjects(0,nullptr,FALSE,8,QS_ALLINPUT);
+        }
+        const double elapsed=std::chrono::duration<double>(Clock::now()-measure).count();
+        const double cpu=double(cpuTime()-cpu0)/10000000.0/elapsed*100.0;
+        std::sort(gaps.begin(),gaps.end());
+        SYSTEM_POWER_STATUS power{};GetSystemPowerStatus(&power);
+        log<<"mode="<<std::string(mode.begin(),mode.end())<<"\nframes="<<frames<<"\nseconds="<<elapsed
+           <<"\nfps="<<frames/elapsed<<"\nmean_working_mib="<<(samples?double(ws)/samples/1048576:0)
+           <<"\npeak_sampled_working_mib="<<double(peak)/1048576<<"\nmean_private_mib="<<(samples?double(priv)/samples/1048576:0)
+           <<"\ncpu_one_core_percent="<<cpu<<"\np95_frame_gap_ms="<<(gaps.empty()?0:gaps[std::min(gaps.size()-1,gaps.size()*95/100)])
+           <<"\nmax_frame_gap_ms="<<(gaps.empty()?0:gaps.back())<<"\nac="<<int(power.ACLineStatus)<<"\n";
+        player.reset();
+    }catch(const std::exception& error){log<<"error="<<error.what()<<"\n";rc=22;}
+    if(window)DestroyWindow(window);
+    CoUninitialize();
+    return rc;
+}
+
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     int argc{};
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
+        if (argc == 6 && wcscmp(argv[1],L"--benchmark")==0) {
+            const std::wstring mode(argv[2]), path(argv[3]), angle(argv[4]), log(argv[5]);
+            LocalFree(argv);
+            if(mode!=L"gpu" && mode!=L"dxva" && mode!=L"lean")return 23;
+            if(angle.size()!=1||angle[0]<L'0'||angle[0]>L'3')return 23;
+            return benchmark(instance,mode,path,static_cast<unsigned>(angle[0]-L'0'),log);
+        }
         if (argc == 2) {
             const std::wstring flag(argv[1]);
             if (flag == L"--self-test" || flag == L"--version") {
@@ -587,6 +669,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             app.startupLaunch = flag == L"--startup";
             app.lean = flag == L"--lean";
             app.cacheMode = flag == L"--cache";
+            app.dxvaMode = flag == L"--dxva";
         }
         if (argc == 3 && wcscmp(argv[1], L"--prepare-cache") == 0) {
             const fs::path source(argv[2]);
@@ -646,7 +729,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         RECT bounds{0,0,624,440};
         const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
         AdjustWindowRect(&bounds,style,TRUE);
-        app.window=CreateWindowW(wc.lpszClassName,app.cacheMode ? L"LiveItUp - cache experiment" : app.lean ? L"LiveItUp - low-memory experiment" : L"LiveItUp",style,
+        app.window=CreateWindowW(wc.lpszClassName,app.dxvaMode ? L"LiveItUp - DXVA2 experiment" : app.cacheMode ? L"LiveItUp - cache experiment" : app.lean ? L"LiveItUp - low-memory experiment" : L"LiveItUp",style,
             CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
             nullptr,mainMenu(),instance,nullptr);
         if(!app.window) throw std::runtime_error("Cannot open window");
