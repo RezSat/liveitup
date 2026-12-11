@@ -82,3 +82,12 @@ Same Latitude 5400 and rotated 720p benchmark. A standalone full-screen playback
 | Source Reader RGB / GDI | 38.908 MiB | 39.457 MiB | 26.188 MiB | 83.50% | 12.53 | 121.51 ms | 148.95 ms |
 
 The initial RC1 Source Reader paths failed on format negotiation. RC2 handles output media type changes and produced the measurements above. Early link failures were corrected before RC1. All successful tests were on AC; battery discharge unavailable. Presentation counts are application-level, not optical display timing. DXVA2 is smoother in this short run and uses less process CPU, but remains above the 25 MiB target. Source Reader RGB is unsuitable at this frame rate. No working-set trimming or memory-accounting workaround was used. The original installed application was restored after the comparison.
+
+
+### Lossless delta replay (0.1.6 RC3)
+
+The offline experiment renders each source frame at the display size and rotation into a 24-bit DIB, XORs it against the preceding frame and compresses the delta using the Windows XPRESS API. Playback is designed to decode into a bounded scratch buffer and present a persistent bitmap without Media Foundation or a Direct3D device.
+
+The Windows build and self-test passed. On the target laptop the preparation exited with code 9 after 16.5 seconds: the cache exceeded its 512 MiB cap. No playback RAM, frame-rate or power results were collected. This design is not acceptable for the original storage constraint and remains a benchmark-only experiment. Temporary cache files and the test executable were removed; the installed 0.1.5 application was restored.
+
+The reproducible comparison command is `LiveItUp.exe --benchmark gpu|dxva|lean|delta <video> <rotation:0-3> <log>` (choose one renderer). The optional `tools/benchmark.ps1` script runs alternating comparisons and samples battery discharge when AC is disconnected. Its battery measurement has not yet been executed on the target; short discharge-rate samples alone do not establish battery life. The acceptance target (under 25 MiB during smooth active playback without increased power draw) remains unmet.
