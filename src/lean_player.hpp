@@ -113,23 +113,20 @@ public:
         paused_ = paused;
         next_ = GetTickCount64();
     }
-    bool draw(unsigned rotation) {
-        if (paused_) return false;
-        const auto now = GetTickCount64();
-        if (now < next_) return false;
-        next_ += interval_;
-        if (now > next_ + 2ull * interval_) next_ = now + interval_;
+    UINT32 width() const { return w_; }
+    UINT32 height() const { return h_; }
+    unsigned interval() const { return interval_; }
+    const std::vector<uint32_t>& pixels() const { return pixels_; }
+    enum class Result { Frame, Skip, End };
+    Result decode(unsigned rotation) {
         DWORD flags{};
         LONGLONG stamp{};
         ComPtr<IMFSample> sample;
         check(reader_->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, &stamp, &sample));
         if (flags & MF_SOURCE_READERF_ERROR) throw std::runtime_error("Video decoding failed");
         if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) throw std::runtime_error("Video dimensions changed");
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
-            rewind();
-            return false;
-        }
-        if (!sample) return false;
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return Result::End;
+        if (!sample) return Result::Skip;
         ComPtr<IMFMediaBuffer> buffer;
         check(sample->ConvertToContiguousBuffer(&buffer));
         ComPtr<IMF2DBuffer> two;
@@ -155,6 +152,17 @@ public:
             } catch (...) { buffer->Unlock(); throw; }
             check(buffer->Unlock());
         }
+        return Result::Frame;
+    }
+    bool draw(unsigned rotation) {
+        if (paused_) return false;
+        const auto now = GetTickCount64();
+        if (now < next_) return false;
+        next_ += interval_;
+        if (now > next_ + 2ull * interval_) next_ = now + interval_;
+        const auto result = decode(rotation);
+        if (result == Result::End) { rewind(); return false; }
+        if (result != Result::Frame) return false;
         present();
         return true;
     }
