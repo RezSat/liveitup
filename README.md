@@ -1,51 +1,114 @@
-# LiveItUp
+<p align="center">
+  <img src="src/liveitup.svg" width="96" height="96" alt="LiveItUp logo">
+</p>
 
-A portable Windows 10 x64 live wallpaper manager. Native Win32 interface, Windows Media Foundation video decoding and Direct3D 11 rendering. No Electron, browser runtime, Python, FFmpeg, installer or additional runtime package.
+<h1 align="center">LiveItUp</h1>
 
-## Use
+<p align="center">A portable live wallpaper manager for Windows.</p>
 
-1. Extract the portable build into any writable folder, including another drive. Run LiveItUp.exe.
-2. Paste a public Pinterest video pin (or a direct Pinterest CDN MP4) and click Download. Alternatively import a local MP4.
-3. Select the saved video, rotate if needed, and choose Set wallpaper. The manager hides in the system tray.
-4. Open the tray icon to change, rotate or delete videos. Stop restores the existing Windows wallpaper. Right-click the tray icon and choose Exit to terminate the app.
+<p align="center">
+  <a href="https://github.com/RezSat/liveitup/releases/tag/v0.1.5-rc.1">v0.1.5-rc.1</a> ·
+  <a href="https://github.com/RezSat/liveitup/actions/workflows/windows.yml">Windows build</a> ·
+  <a href="LICENSE">MIT</a>
+</p>
 
-The Wallpapers folder beside the executable contains the videos and settings. Move the entire folder to another drive to relocate your library. The displayed storage is the sum of video file sizes as reported by Windows (compressed size where supported), not a measurement of the entire process or disk allocation. Inactive MP4 files are already compressed; the app attempts transparent lossless NTFS compression on import without claiming a guaranteed saving. It never re-encodes or stores separate frames. Individual videos are limited to 100 MiB. Import or download requires rights to use the video.
+I built LiveItUp for my Dell Latitude 5400. It has 8 GB of RAM, integrated graphics and spends most of its time running development tools. I wanted animated wallpapers without dedicating another application's worth of resources to the desktop.
 
-## Battery and memory
+It's written in C++17 using Win32, Media Foundation and Direct3D 11. The current x64 executable is **462 KiB**.
 
-By default animation is disabled on battery, in Windows Battery Saver, when the screen is off, the session is locked, or a foreground application covers the monitor work area. For full-screen coverage the existing renderer pauses and resumes at the same position; for battery, sleep and lock transitions resources are released, leaving the normal Windows wallpaper. Ordinary windowed applications do not pause the wallpaper. Enable Animate on battery, even with Battery Saver if you accept extra power draw. This explicit opt-in overrides both the unplugged and Windows Battery Saver pauses; it does not change the system's Battery Saver setting. Screen-off, locked session, sleep, and covered desktop protections still apply. The library status reports the current pause reason. When eligible, the renderer samples new video frames at the source frame rate where timer and GPU throughput allow (up to roughly 60 FPS), muted, with a maximum 3840-pixel intermediate texture dimension. A modest sharpening filter helps enlarged video, and a short fade to the first decoded frame softens the loop boundary. Neither recreates missing source detail or guarantees gapless decoding. Media Foundation receives a D3D device manager to enable hardware decoding where supported. No software renderer fallback is provided. Decoder throughput is not necessarily limited to 15 FPS.
+## Download
 
-These are design choices, not measured RAM, power or battery-life results. No live animation can consume zero energy. Coverage detection checks the foreground window against the monitor work area; it does not calculate the combined coverage of multiple windows. Keeping animation active behind windowed apps uses additional power. Explorer's WorkerW integration is undocumented and must be validated on the target Windows 10 build. The desktop video spans the selected WorkerW area; independent multi-monitor support is not implemented.
+[**LiveItUp for Windows x64 (.zip)**](https://github.com/RezSat/liveitup/releases/download/v0.1.5-rc.1/LiveItUp-win-x64.zip) · [SHA-256](https://github.com/RezSat/liveitup/releases/download/v0.1.5-rc.1/LiveItUp-win-x64.sha256)
 
-## Pinterest
+Extract to a writable directory and run `LiveItUp.exe`. Tested on Windows 10 x64 with the standard Windows media components.
 
-The importer follows HTTPS redirects to approved Pinterest hosts, reads publicly returned page content, locates progressive MP4 URLs, then streams the original video to a temporary file. It checks size and MP4 signature before publishing the file. It does not use cookies, account credentials, or third-party download services. HLS-only, GIF, private, login-gated, and external-host pins are not supported. A public page may expose related videos; verify the downloaded video before relying on it. No live pin has been validated yet.
+- Paste a public Pinterest video pin or import a local MP4.
+- Select a video, rotate it if necessary, and set it as your wallpaper.
+- Manage the library and its disk usage from the system tray.
+- Enable **Settings → Launch at startup** to start in the tray at sign-in.
+- Enable **Animate on battery** to allow playback while unplugged, including when Windows Battery Saver is active.
 
-## Build and verification
+Videos and settings live in the `Wallpapers/` directory beside the executable. To move the application, move the entire directory and re-enable startup from the new location.
 
-Build on a Windows development machine with Visual Studio C++ and CMake, not the target laptop:
+## Engineering
 
-    cmake -S . -B build -A x64
-    cmake --build build --config Release
-    ctest --test-dir build -C Release --output-on-failure
+| Component | Implementation |
+| --- | --- |
+| Interface | Native Win32 controls and system tray |
+| Downloads | WinHTTP, bounded streaming to temporary files |
+| Video | Media Foundation with a Direct3D 11 device manager |
+| Rendering | GPU texture transfer, aspect-fill shader, rotation and sharpening |
+| Desktop | Explorer's WorkerW window layer |
+| Storage | Original MP4 files with optional NTFS compression |
+| Packaging | MSVC static C++ runtime, CMake, embedded multi-resolution icon |
 
-GitHub Actions builds the executable and packages a portable ZIP with a SHA-256 checksum. The release workflow can publish a prerelease candidate. Stable release requires target-machine testing.
+The Pinterest importer extracts progressive MP4 URLs from public pin metadata and downloads the original bytes. A 565,725-byte test video was verified against its CDN source using SHA-256. Files are limited to 100 MiB per video. HLS-only and private pins currently require another source or a local MP4.
 
-Parser tests cover escaped MP4 URLs, duplicates, invalid domains, HTTP, port checks, and query strings. The following still require physical Windows 10 verification: public Pinterest video download, cancellation and failed imports, local playback and rotation, desktop show/hide, Explorer restart, power transitions, clean exit, actual executable size, RAM, CPU/GPU usage and battery impact. Compare idle and playback in Task Manager and measure discharge under matched workload and brightness before making performance claims.
+Playback pauses when a foreground window covers the monitor's work area, while ordinary windowed applications can remain open over the animation. The renderer is released on sleep, session lock, display-off and battery restrictions. A short crossfade softens the loop boundary. Actual continuity depends on the source and decoder.
+
+## Processes
+
+The Processes menu also exposes a small, on-demand cleanup utility.
+
+| Target | Action |
+| --- | --- |
+| Dell utilities | Inspect instrumentation, analytics, data manager and other allowlisted agents; stop TechHub and SupportAssist with administrator approval |
+| ChatGPT / Claude | Inspect and close processes belonging to the recognized Microsoft Store packages |
+
+Process inspection reports working-set and private committed memory. Cleanup requires confirmation and may close unsaved work. Dell diagnostics may be temporarily unavailable, and services can restart. Driver updates and Free Fall Data Protection remain outside the cleanup scope. Service startup types are unchanged.
+
+## Performance
+
+Measured on the Latitude 5400 (i5-8265U, Intel UHD 620, 8 GB RAM, 1366 × 768 display).
+
+| Metric | Result |
+| --- | ---: |
+| Executable, v0.1.5 | 462 KiB |
+| Initial idle working set | 13.6 MiB |
+| Active GPU playback, v0.1.1 | 99.1 MiB |
+| Active private commit | 81.7 MiB |
+| Process CPU during playback | 8.1% of one logical core |
+
+The playback benchmark used a rotated 720 × 1280, 30 FPS video on AC power. The idle figure comes from an earlier build. These are process-level measurements; they exclude GPU memory and other system costs.
+
+Active playback memory is the current bottleneck. The experimental Source Reader and disk-backed frame renderers are in the source tree, but neither has met the combined RAM, CPU and playback requirements. The GPU renderer remains the default.
+
+Target: under 25 MiB active working set without sacrificing smooth playback or increasing power consumption. Battery discharge has yet to be measured.
+
+[Benchmark notes and experimental results](docs/benchmarks.md)
+
+## Build
+
+Windows, Visual Studio C++ with the Windows SDK, and CMake 3.24+.
+
+```powershell
+cmake -S . -B build -A x64
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+The executable is generated at `build/Release/LiveItUp.exe`. CMake generates the Windows icon during configuration. GitHub Actions builds, runs the self-test and packages the portable ZIP with its checksum.
+
+```text
+src/
+  main.cpp          Application, desktop lifecycle and power policy
+  player.hpp       Direct3D / Media Foundation renderer
+  media.hpp        Pinterest extraction, downloads and storage
+  processes.hpp    Process inspection, cleanup and startup
+  lean_player.hpp  Experimental Source Reader renderer
+  cache_player.hpp Experimental frame-cache renderer
+  liveitup.svg     Logo artwork
+  make-icon.ps1    Windows icon generation
+docs/
+  benchmarks.md    Hardware test results
+```
+
+## Development
+
+Development follows my [agent-skills](https://github.com/RezSat/agent-skills) collection, particularly [engineering-style](https://github.com/RezSat/agent-skills/blob/main/skills/rezsat/engineering-style/SKILL.md) and [engineering-delivery](https://github.com/RezSat/agent-skills/blob/main/skills/rezsat/engineering-delivery/SKILL.md). Changes are built on GitHub Actions and tested on the actual laptop where possible.
+
+WorkerW is an undocumented Explorer interface. Independent multi-monitor playback, seamless looping across all sources and battery-life measurements remain open work. Releases are currently prereleases.
 
 ## License
 
-MIT.
-
-
-## Processes and launch at startup
-
-Open Processes from the main window or tray menu. Inspect Dell agents, ChatGPT desktop or Claude desktop to see currently matched processes, working sets and private commit. The sums are estimates, not a promise of recovered physical memory.
-
-Stop Dell utilities requests administrator permission only for that operation. It stops SupportAssistAgent and DellTechHub without changing service startup types, then terminates only known Dell instrumentation, analytics, data manager, Core Services and UCA agents under Dell's Program Files directories. Dell driver updates, Free Fall Data Protection, and unrelated services are not targeted. Dell diagnostics and management tools may be temporarily unavailable, and agents may restart. Restart the services or reboot to restore their normal behavior.
-
-ChatGPT and Claude cleanup matches the known Microsoft Store package family in the current Windows session, not browser tabs or generic WebView processes. Each action previews the matching processes and requires confirmation before closing them. Unsaved app work may be lost; apps may restart. Non-Store installations without the known package identity are not targeted.
-
-Settings > Launch at startup (also available from the tray) adds or removes a current-user Windows Run entry. On sign-in LiveItUp starts in the tray, retaining the selected wallpaper and power policy. Startup is opt-in. Moving the portable executable requires re-enabling the option from its new location. No process monitoring or automatic cleanup runs in the background.
-
-The experimental low-memory renderers remain opt-in via command-line flags; the GPU renderer is still the default. See docs/benchmarks.md for measured limitations.
+[MIT](LICENSE).
