@@ -54,6 +54,18 @@ The test exposed the desktop behind a small Notepad window and sampled ten worki
 | Renderer | Mean working set | Mean private committed | Process CPU | Distinct frames |
 | --- | ---: | ---: | ---: | ---: |
 | 0.1.1 GPU | 99.1 MiB | 81.7 MiB | 8.1% | 10/10 |
-| 0.1.2 --lean Source Reader | 94.4 MiB | 76.6 MiB | 3.9% | 10/10 |
+| Invalid alternate launch (GPU actually selected) | 94.4 MiB | 76.6 MiB | 3.9% | 10/10 |
 
-The alternate reader's RAM reduction is insufficient to declare the memory issue fixed. Short CPU measurements do not measure GPU or battery power. The separate cache experiment is intended to remove MP4 decoding from the steady-state process. GPU remains the default until comparison and workflow validation support a change.
+The alternate launch was invalid: PowerShell appended a trailing space and exact raw-command-line matching selected GPU instead. This row is retained solely for audit history, not a comparison. Short CPU measurements do not measure GPU or battery power. The separate cache experiment is intended to remove MP4 decoding from the steady-state process. GPU remains the default until comparison and workflow validation support a change.
+
+### Corrected experiment results
+
+The initial cache benchmark also inadvertently launched GPU due to the same argument parsing issue. Launch flags are now parsed with CommandLineToArgvW (commit 27e16d1), removing that ambiguity.
+
+- The native cache builder in 0.1.3-rc.1 failed with exit code 9. A diagnostic build records the underlying error, but has not been tested on the device.
+- A reference cache produced using an already-installed FFmpeg contained 306 JPEG frames and was 27.59 MiB. This is a benchmark-only workaround, not an app dependency or proof that native preparation works.
+- Confirmed cache renderer (window title and WindowsCodecs module): mean working set 18.7 MiB, private commit 7.2 MiB, CPU 90.6% of one logical core over 10.3 seconds. The final screenshot showed another application covering the desktop, so visible animation/frame throughput was not validated. Not approved for default use.
+- Confirmed Source Reader renderer: 21.6 MiB working set, 4.6 MiB private commit, but the desktop was covered throughout and CPU was 0%; this is not an active-playback measurement.
+- Original 0.1.1 application was restored and temporary experiment binaries/reference cache removed. Original videos and settings preserved. No additional software installed.
+
+Result: GPU baseline is verified, low-memory architecture is promising, but active playback RAM and power acceptance remain unmet. Do not claim a production memory improvement based on these experiments.
