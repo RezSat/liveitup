@@ -16,7 +16,7 @@ constexpr int tolerance=2;
 inline void apply(Mode mode,const uint8_t* payload,uint8_t* pixels) {
     if(mode==Copy)return;
     if(mode==Literal){std::memcpy(pixels,payload,64);return;}
-    static const auto small=[]{
+    static const auto channelDeltas=[]{
         std::array<uint32_t,64> lut{};
         for(uint32_t i=0;i<64;++i)for(unsigned c=0;c<3;++c)
             lut[i]|=static_cast<uint32_t>(static_cast<uint8_t>((int((i>>(2*c))&3)-1)*4))<<(8*c);
@@ -30,7 +30,7 @@ inline void apply(Mode mode,const uint8_t* payload,uint8_t* pixels) {
             const auto q=_mm_unpacklo_epi8(_mm_and_si128(packed,mask),_mm_and_si128(_mm_srli_epi16(packed,4),mask));
             delta=_mm_sub_epi8(_mm_slli_epi16(q,2),_mm_set1_epi8(32));
         } else if(mode==Small) {
-            delta=_mm_setr_epi32(small[payload[i]&63],small[payload[i+1]&63],small[payload[i+2]&63],small[payload[i+3]&63]);
+            delta=_mm_setr_epi32(channelDeltas[payload[i]&63],channelDeltas[payload[i+1]&63],channelDeltas[payload[i+2]&63],channelDeltas[payload[i+3]&63]);
         } else {
             delta=_mm_setr_epi32(payload[i]*0x10101,payload[i+1]*0x10101,payload[i+2]*0x10101,payload[i+3]*0x10101);
         }
@@ -40,7 +40,7 @@ inline void apply(Mode mode,const uint8_t* payload,uint8_t* pixels) {
 }
 
 inline Mode encode(const uint8_t* target,uint8_t* reference,uint8_t* payload) {
-    bool copy=true,small=true,light=true,nibbles=true;
+    bool copy=true,fitsSmall=true,light=true,nibbles=true;
     uint8_t s[16]{},l[16]{},n[32]{};
     for(int i=0;i<16;++i){
         const auto* a=target+4*i;const auto* b=reference+4*i;
@@ -57,12 +57,12 @@ inline Mode encode(const uint8_t* target,uint8_t* reference,uint8_t* payload) {
             n[2*i+c/2]|=static_cast<uint8_t>((q4+8)<<((c%2)*4));
             if(c<3){
                 const int q2=std::clamp(q,-1,2);
-                small &= valid(q2);
+                fitsSmall &= valid(q2);
                 s[i]|=static_cast<uint8_t>((q2+1)<<(2*c));
             }
         }
     }
-    const Mode mode=copy?Copy:small?Small:light?Light:nibbles?Nibbles:Literal;
+    const Mode mode=copy?Copy:fitsSmall?Small:light?Light:nibbles?Nibbles:Literal;
     if(mode!=Copy){
         const auto* data=mode==Small?s:mode==Light?l:mode==Nibbles?n:target;
         std::memcpy(payload,data,payloadBytes[mode]);
