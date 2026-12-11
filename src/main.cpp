@@ -1,5 +1,6 @@
 #include "cache_player.hpp"
 #include "dxva_player.hpp"
+#include "delta_player.hpp"
 #include <chrono>
 #include "media.hpp"
 #include "processes.hpp"
@@ -25,24 +26,30 @@ class Playback {
     std::unique_ptr<LeanPlayer> lean_;
     std::unique_ptr<CachePlayer> cache_;
     std::unique_ptr<DxvaPlayer> dxva_;
+    std::unique_ptr<DeltaPlayer> delta_;
+    unsigned rotation_{};
 public:
-    explicit Playback(bool lean, bool cached, bool dxva = false) {
-        if (dxva) dxva_ = std::make_unique<DxvaPlayer>();
+    explicit Playback(bool lean, bool cached, bool dxva = false, bool delta = false, unsigned rotation = 0) : rotation_(rotation) {
+        if (delta) delta_ = std::make_unique<DeltaPlayer>();
+        else if (dxva) dxva_ = std::make_unique<DxvaPlayer>();
         else if (cached) cache_ = std::make_unique<CachePlayer>();
         else if (lean) lean_ = std::make_unique<LeanPlayer>();
         else gpu_ = std::make_unique<Player>();
     }
     void open(HWND hwnd, const std::wstring& path) {
-        if (dxva_) dxva_->open(hwnd,path);
+        if (delta_) delta_->open(hwnd,path,rotation_);
+        else if (dxva_) dxva_->open(hwnd,path);
         else if (cache_) cache_->open(hwnd, path);
         else if (lean_) lean_->open(hwnd, path); else gpu_->open(hwnd, path);
     }
     void setPaused(bool paused) {
-        if (dxva_) dxva_->setPaused(paused);
+        if (delta_) delta_->setPaused(paused);
+        else if (dxva_) dxva_->setPaused(paused);
         else if (cache_) cache_->setPaused(paused);
         else if (lean_) lean_->setPaused(paused); else gpu_->setPaused(paused);
     }
     bool draw(unsigned rotation) {
+        if (delta_) return delta_->draw(rotation);
         if (dxva_) return dxva_->draw(rotation);
         if (cache_) return cache_->draw(rotation);
         return lean_ ? lean_->draw(rotation) : gpu_->draw(rotation);
@@ -597,7 +604,7 @@ int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& pa
         ShowWindow(window,SW_SHOWNOACTIVATE);
         SetWindowPos(window,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         using Clock=std::chrono::steady_clock;
-        auto player=std::make_unique<Playback>(mode==L"lean",false,mode==L"dxva");
+        auto player=std::make_unique<Playback>(mode==L"lean",false,mode==L"dxva",mode==L"delta",rotation);
         player->open(window,path);
         const auto start=Clock::now();
         auto measure=start+std::chrono::seconds(3);
@@ -653,7 +660,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         if (argc == 6 && wcscmp(argv[1],L"--benchmark")==0) {
             const std::wstring mode(argv[2]), path(argv[3]), angle(argv[4]), log(argv[5]);
             LocalFree(argv);
-            if(mode!=L"gpu" && mode!=L"dxva" && mode!=L"lean")return 23;
+            if(mode!=L"gpu" && mode!=L"dxva" && mode!=L"lean" && mode!=L"delta")return 23;
             if(angle.size()!=1||angle[0]<L'0'||angle[0]>L'3')return 23;
             return benchmark(instance,mode,path,static_cast<unsigned>(angle[0]-L'0'),log);
         }
@@ -670,6 +677,22 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             app.lean = flag == L"--lean";
             app.cacheMode = flag == L"--cache";
             app.dxvaMode = flag == L"--dxva";
+        }
+        if (argc == 4 && wcscmp(argv[1],L"--prepare-delta")==0) {
+            const fs::path source(argv[2]);
+            const std::wstring angle(argv[3]);
+            LocalFree(argv);
+            if(angle.size()!=1||angle[0]<L'0'||angle[0]>L'3')return 23;
+            if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 8;
+            SetProcessDPIAware();
+            int code=0;
+            try {delta::prepare(source,static_cast<unsigned>(angle[0]-L'0'),
+                GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN));}
+            catch(const std::exception& error){
+                std::ofstream log(source.wstring()+L".delta-error.txt",std::ios::trunc);
+                log<<error.what()<<'\n';code=9;
+            }
+            CoUninitialize();return code;
         }
         if (argc == 3 && wcscmp(argv[1], L"--prepare-cache") == 0) {
             const fs::path source(argv[2]);
