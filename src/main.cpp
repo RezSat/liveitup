@@ -644,7 +644,12 @@ int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& pa
             ULARGE_INTEGER x{},y{};x.LowPart=k.dwLowDateTime;x.HighPart=k.dwHighDateTime;
             y.LowPart=u.dwLowDateTime;y.HighPart=u.dwHighDateTime;return x.QuadPart+y.QuadPart;
         };
-        uint64_t cpu0=0; bool measuring=false;
+        auto fileTime=[](){
+            FILETIME time{};GetSystemTimeAsFileTime(&time);
+            ULARGE_INTEGER n{};n.LowPart=time.dwLowDateTime;n.HighPart=time.dwHighDateTime;
+            return n.QuadPart;
+        };
+        uint64_t measureTime{},cpu0=0; bool measuring=false;
         int64_t loops0=-1, dropped0=-1, lastLoop=-1;
         std::vector<double> seams;
         auto sampleAt=measure;
@@ -655,7 +660,7 @@ int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& pa
             MSG msg{};
             while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)throw std::runtime_error("Benchmark cancelled");TranslateMessage(&msg);DispatchMessageW(&msg);}
             const auto now=Clock::now();
-            if(!measuring&&now>=measure){cpu0=cpuTime();measuring=true;loops0=lastLoop=player->loops();dropped0=player->dropped(); if(observe)observer=std::make_unique<ScreenProbe>(window);}
+            if(!measuring&&now>=measure){measureTime=fileTime();cpu0=cpuTime();measuring=true;loops0=lastLoop=player->loops();dropped0=player->dropped(); if(observe)observer=std::make_unique<ScreenProbe>(window);}
             const bool drew=player->draw(rotation);
             if(drew && firstFrame){memory_profile::stage("first_present"); firstFrame=false;}
             if(drew&&measuring){
@@ -677,6 +682,7 @@ int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& pa
             if(player->timed())player->wait(timer);
             else MsgWaitForMultipleObjects(0,nullptr,FALSE,8,QS_ALLINPUT);
         }
+        const auto endTime=fileTime();
         const double elapsed=std::chrono::duration<double>(Clock::now()-measure).count();
         const double cpu=double(cpuTime()-cpu0)/10000000.0/elapsed*100.0;
         std::sort(gaps.begin(),gaps.end());
@@ -687,6 +693,7 @@ int benchmark(HINSTANCE instance,const std::wstring& mode,const std::wstring& pa
            <<"\ncpu_one_core_percent="<<cpu<<"\np95_frame_gap_ms="<<(gaps.empty()?0:gaps[std::min(gaps.size()-1,gaps.size()*95/100)])
            <<"\np99_frame_gap_ms="<<(gaps.empty()?0:gaps[std::min(gaps.size()-1,gaps.size()*99/100)])
            <<"\nmax_frame_gap_ms="<<(gaps.empty()?0:gaps.back())<<"\nac="<<int(power.ACLineStatus)<<"\n";
+        log<<"measure_start_filetime="<<measureTime<<"\nmeasure_end_filetime="<<endTime<<'\n';
         const int64_t dropped=player->dropped();
         if(loops0>=0)log<<"loops="<<(player->loops()-loops0)<<'\n';
         if(dropped0>=0 && dropped>=dropped0)log<<"reported_drops="<<(dropped-dropped0)<<'\n';

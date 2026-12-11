@@ -1,6 +1,6 @@
 #pragma once
 #include <windows.h>
-#include <dwmapi.h>
+#include "frame_wait.hpp"
 #include <atomic>
 #include <chrono>
 #include <algorithm>
@@ -38,8 +38,9 @@ class ScreenProbe {
         std::array<uint32_t,96*40> previous{};
         bool havePrevious = false;
         auto start = Clock::now(), lastSample = start, lastChange = start;
+        FrameWait timer;
         while (ready && !stop_.load()) {
-            if (FAILED(DwmFlush())) { ++failed_; break; }
+            timer.until(Clock::now()+std::chrono::milliseconds(7));
             POINT origin{GetSystemMetrics(SM_CXSCREEN)/2-size.cx/2, GetSystemMetrics(SM_CYSCREEN)/2-size.cy/2};
             POINT end{origin.x+size.cx-1, origin.y+size.cy-1};
             if (WindowFromPoint(origin) != window_ || WindowFromPoint(end) != window_) {
