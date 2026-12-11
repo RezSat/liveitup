@@ -33,14 +33,32 @@ class DxvaPlayer {
         end_ = false;
         ++loops_;
     }
+    void updateFormat() {
+        ComPtr<IMFMediaType> type;
+        check(reader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,&type));
+        GUID subtype{};
+        check(type->GetGUID(MF_MT_SUBTYPE,&subtype));
+        if(subtype!=MFVideoFormat_NV12)throw std::runtime_error("DXVA2 output is not NV12");
+        UINT32 width{},height{};
+        check(MFGetAttributeSize(type.Get(),MF_MT_FRAME_SIZE,&width,&height));
+        if(!width||!height||width>3840||height>3840)throw std::runtime_error("DXVA2 video dimensions unsupported");
+        if(width!=w_||height!=h_||!rgb_) {
+            w_=width;h_=height;rgb_.Reset();first_.Reset();firstReady_=false;
+            check(device_->CreateTexture(w_,h_,1,D3DUSAGE_RENDERTARGET,D3DFMT_X8R8G8B8,D3DPOOL_DEFAULT,&rgb_,nullptr));
+            check(device_->CreateTexture(w_,h_,1,D3DUSAGE_RENDERTARGET,D3DFMT_X8R8G8B8,D3DPOOL_DEFAULT,&first_,nullptr));
+        }
+        UINT32 num{},den{};
+        if(SUCCEEDED(MFGetAttributeRatio(type.Get(),MF_MT_FRAME_RATE,&num,&den))&&num&&den)
+            nominal_=std::clamp<LONGLONG>(10000000ll*den/num,100000,2000000);
+    }
     void next() {
         for (unsigned i=0; i<32 && !pending_; ++i) {
             DWORD flags{};
             ComPtr<IMFSample> sample;
             LONGLONG time{};
             check(reader_->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM,0,nullptr,&flags,&time,&sample));
-            if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED))
-                throw std::runtime_error("DXVA2 video format changed or decoding failed");
+            if (flags & MF_SOURCE_READERF_ERROR) throw std::runtime_error("DXVA2 decoding failed");
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) updateFormat();
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
                 end_ = true;
                 return;
@@ -149,19 +167,12 @@ public:
         check(type->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video));
         check(type->SetGUID(MF_MT_SUBTYPE,MFVideoFormat_NV12));
         check(reader_->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,nullptr,type.Get()));
-        check(reader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,&type));
-        check(MFGetAttributeSize(type.Get(),MF_MT_FRAME_SIZE,&w_,&h_));
-        if(!w_||!h_||w_>3840||h_>3840)throw std::runtime_error("DXVA2 video dimensions unsupported");
-        UINT32 num{},den{};
-        if(SUCCEEDED(MFGetAttributeRatio(type.Get(),MF_MT_FRAME_RATE,&num,&den))&&num&&den)
-            nominal_=std::clamp<LONGLONG>(10000000ll*den/num,100000,2000000);
+        updateFormat();
         PROPVARIANT value{};
         if(SUCCEEDED(reader_->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE,MF_PD_DURATION,&value))) {
             if(value.vt==VT_UI8)duration_=static_cast<LONGLONG>(value.uhVal.QuadPart);
             PropVariantClear(&value);
         }
-        check(device_->CreateTexture(w_,h_,1,D3DUSAGE_RENDERTARGET,D3DFMT_X8R8G8B8,D3DPOOL_DEFAULT,&rgb_,nullptr));
-        check(device_->CreateTexture(w_,h_,1,D3DUSAGE_RENDERTARGET,D3DFMT_X8R8G8B8,D3DPOOL_DEFAULT,&first_,nullptr));
         check(device_->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1));
         check(device_->SetRenderState(D3DRS_LIGHTING,FALSE));
         check(device_->SetRenderState(D3DRS_ZENABLE,FALSE));
