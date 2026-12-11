@@ -53,6 +53,9 @@ class Player {
     ComPtr<ID3D11RenderTargetView> target_;
     ComPtr<ID3D11Texture2D> frame_;
     ComPtr<ID3D11ShaderResourceView> view_;
+    ComPtr<ID3D11Texture2D> firstFrame_;
+    ComPtr<ID3D11ShaderResourceView> firstView_;
+    bool paused_ = false;
     ComPtr<ID3D11VertexShader> vertex_;
     ComPtr<ID3D11PixelShader> pixel_;
     ComPtr<ID3D11SamplerState> sampler_;
@@ -95,8 +98,9 @@ class Player {
         check(device_->CreateRenderTargetView(back.Get(), nullptr, &target_));
         static constexpr char shader[] = R"(
 Texture2D image : register(t0);
+Texture2D firstImage : register(t1);
 SamplerState linearSampler : register(s0);
-cbuffer Settings : register(b0) { float2 crop; uint rotation; float unused; };
+cbuffer Settings : register(b0) { float2 crop; uint rotation; float blend; float2 texel; float sharpness; float unused; };
 struct Vertex { float4 position : SV_POSITION; float2 uv : TEXCOORD0; };
 Vertex vs(uint id : SV_VertexID) {
     Vertex v;
@@ -109,7 +113,13 @@ float4 ps(Vertex v) : SV_TARGET {
     if (rotation == 1) uv = float2(uv.y, 1-uv.x);
     else if (rotation == 2) uv = 1-uv;
     else if (rotation == 3) uv = float2(1-uv.y, uv.x);
-    return float4(image.Sample(linearSampler, uv).rgb, 1);
+    float3 center = image.Sample(linearSampler, uv).rgb;
+    float3 average = (image.Sample(linearSampler, uv + float2(texel.x,0)).rgb
+                    + image.Sample(linearSampler, uv - float2(texel.x,0)).rgb
+                    + image.Sample(linearSampler, uv + float2(0,texel.y)).rgb
+                    + image.Sample(linearSampler, uv - float2(0,texel.y)).rgb) * .25;
+    float3 detail = clamp(center - average, -.12, .12);
+    return float4(lerp(saturate(center + sharpness * detail), firstImage.Sample(linearSampler, uv).rgb, blend), 1);
 }
 )";
         auto vs = compile(shader, "vs", "vs_4_0");
@@ -123,7 +133,7 @@ float4 ps(Vertex v) : SV_TARGET {
         sampler.MaxLOD = D3D11_FLOAT32_MAX;
         check(device_->CreateSamplerState(&sampler, &sampler_));
         D3D11_BUFFER_DESC cb{};
-        cb.ByteWidth = 16;
+        cb.ByteWidth = 32;
         cb.Usage = D3D11_USAGE_DEFAULT;
         cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         check(device_->CreateBuffer(&cb, nullptr, &constants_));
@@ -133,7 +143,7 @@ float4 ps(Vertex v) : SV_TARGET {
         DWORD w = 0, h = 0;
         check(engine_->GetNativeVideoSize(&w, &h));
         if (!w || !h) return;
-        const double scale = std::min(1.0, 1280.0 / std::max(w, h));
+        const double scale = std::min(1.0, 3840.0 / std::max(w, h));
         tw_ = std::max(1u, static_cast<UINT>(w * scale));
         th_ = std::max(1u, static_cast<UINT>(h * scale));
         D3D11_TEXTURE2D_DESC desc{};
@@ -186,10 +196,16 @@ public:
         SysFreeString(source);
         check(hr);
     }
+    void setPaused(bool paused) {
+        if (!engine_ || paused_ == paused) return;
+        check(paused ? engine_->Pause() : engine_->Play());
+        paused_ = paused;
+    }
     bool draw(unsigned rotation) {
         if (events_->failed) throw std::runtime_error("Video could not be decoded");
         LONGLONG pts{};
         const HRESULT tick = engine_->OnVideoStreamTick(&pts);
+        check(tick);
         if (tick != S_OK) return false;
         if (!frame_) texture();
         if (!frame_) return false;
@@ -197,11 +213,26 @@ public:
         MFVideoNormalizedRect src{0, 0, 1, 1};
         MFARGB black{0, 0, 0, 255};
         check(engine_->TransferVideoFrame(frame_.Get(), &src, &dest, &black));
+        if (!firstFrame_) {
+            D3D11_TEXTURE2D_DESC desc{};
+            frame_->GetDesc(&desc);
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            check(device_->CreateTexture2D(&desc, nullptr, &firstFrame_));
+            check(device_->CreateShaderResourceView(firstFrame_.Get(), nullptr, &firstView_));
+            context_->CopyResource(firstFrame_.Get(), frame_.Get());
+        }
         float aspect = static_cast<float>(tw_) / th_;
         if (rotation & 1) aspect = 1.f / aspect;
         const float screen = static_cast<float>(width_) / height_;
-        struct { float x, y; UINT rotation; float pad; } cb{
-            std::min(1.f, screen / aspect), std::min(1.f, aspect / screen), rotation % 4, 0};
+        const double duration = engine_->GetDuration();
+        const double remaining = duration - engine_->GetCurrentTime();
+        const double fade = std::min(.22, duration * .08);
+        const float blend = std::isfinite(duration) && fade > 0
+            ? static_cast<float>(std::clamp(1.0 - remaining / fade, 0.0, 1.0)) : 0.f;
+        const float sharpness = width_ > tw_ || height_ > th_ ? .32f : 0.f;
+        struct { float x, y; UINT rotation; float blend, tx, ty, sharpness, pad; } cb{
+            std::min(1.f, screen / aspect), std::min(1.f, aspect / screen), rotation % 4,
+            blend, 1.f/tw_, 1.f/th_, sharpness, 0};
         context_->UpdateSubresource(constants_.Get(), 0, nullptr, &cb, 0, 0);
         D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width_), static_cast<float>(height_), 0, 1};
         context_->RSSetViewports(1, &viewport);
@@ -209,12 +240,13 @@ public:
         context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context_->VSSetShader(vertex_.Get(), nullptr, 0);
         context_->PSSetShader(pixel_.Get(), nullptr, 0);
-        context_->PSSetShaderResources(0, 1, view_.GetAddressOf());
+        ID3D11ShaderResourceView* inputs[] = {view_.Get(), firstView_.Get()};
+        context_->PSSetShaderResources(0, 2, inputs);
         context_->PSSetSamplers(0, 1, sampler_.GetAddressOf());
         context_->PSSetConstantBuffers(0, 1, constants_.GetAddressOf());
         context_->Draw(3, 0);
-        ID3D11ShaderResourceView* none = nullptr;
-        context_->PSSetShaderResources(0, 1, &none);
+        ID3D11ShaderResourceView* none[] = {nullptr, nullptr};
+        context_->PSSetShaderResources(0, 2, none);
         check(swap_->Present(1, 0));
         return true;
     }
