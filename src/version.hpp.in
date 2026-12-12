@@ -1,0 +1,2 @@
+#pragma once
+#define LIVEITUP_VERSION L"@PROJECT_VERSION@"

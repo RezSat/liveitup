@@ -28,7 +28,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item build/Release/LiveItUp.exe, LICENSE, README.md dist/
-          Get-Item dist/LiveItUp.exe | Select-Object Name, Length
+          $exe = Get-Item dist/LiveItUp.exe
+          $expected = (Select-String -Path CMakeLists.txt -Pattern 'project\(LiveItUp VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          if ($exe.VersionInfo.ProductVersion -ne $expected -or $exe.VersionInfo.FileVersion -ne $expected) { throw "Executable version mismatch" }
+          $exe | Select-Object Name, Length
           Compress-Archive -Path dist/* -DestinationPath LiveItUp-win-x64.zip
           (Get-FileHash LiveItUp-win-x64.zip -Algorithm SHA256).Hash | Set-Content LiveItUp-win-x64.sha256
       - uses: actions/upload-artifact@v4
@@ -47,17 +50,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: LiveItUp-win-x64
-      - name: Publish stable 0.1.8
+      - name: Publish stable 0.1.9
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if gh release view v0.1.8 >/dev/null 2>&1; then exit 0; fi
+          if gh release view v0.1.9 >/dev/null 2>&1; then exit 0; fi
           expected=$(tr -d '\r\n' < LiveItUp-win-x64.sha256)
           printf '%s  %s\n' "${expected,,}" LiveItUp-win-x64.zip | sha256sum -c -
           cat > notes.md <<'EOF'
-          Maintenance release based on the stable 0.1.5 playback engine.
+          Maintenance release based on stable 0.1.8.
+
+          - Show the current build version in the main window title and Windows executable properties.
+          - Generate both version strings from the CMake project version.
 
           - Prefer the requested Pinterest pin's higher-resolution progressive MP4 variants, using dimensions or recognizable CDN filename hints.
           - Keep original video bytes and the 100 MiB per-video limit.
@@ -68,6 +74,6 @@ jobs:
 
           Windows x64 build and automated regression checks passed. Ranking depends on metadata provided by Pinterest; higher-resolution sources are not guaranteed. HLS-only pins remain unsupported. The active-memory and battery-life targets remain open.
 
-          Previous stable release: v0.1.5. Experimental releases remain archived as prereleases.
+          Previous stable release: v0.1.8. Experimental releases remain archived as prereleases.
           EOF
-          gh release create v0.1.8 LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$GITHUB_SHA" --latest --title "LiveItUp 0.1.8" --notes-file notes.md
+          gh release create v0.1.9 LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$GITHUB_SHA" --latest --title "LiveItUp 0.1.9" --notes-file notes.md

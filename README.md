@@ -7,7 +7,7 @@
 <p align="center">A portable live wallpaper manager for Windows.</p>
 
 <p align="center">
-  <a href="https://github.com/RezSat/liveitup/releases/tag/v0.1.8">v0.1.8</a> ·
+  <a href="https://github.com/RezSat/liveitup/releases/tag/v0.1.9">v0.1.9</a> ·
   <a href="https://github.com/RezSat/liveitup/actions/workflows/windows.yml">Windows build</a> ·
   <a href="LICENSE">MIT</a>
 </p>
@@ -18,9 +18,9 @@ It's written in C++17 using Win32, Media Foundation and Direct3D 11. The v0.1.5 
 
 ## Download and usage
 
-[**LiveItUp for Windows x64 (.zip)**](https://github.com/RezSat/liveitup/releases/download/v0.1.8/LiveItUp-win-x64.zip) · [SHA-256](https://github.com/RezSat/liveitup/releases/download/v0.1.8/LiveItUp-win-x64.sha256)
+[**LiveItUp for Windows x64 (.zip)**](https://github.com/RezSat/liveitup/releases/download/v0.1.9/LiveItUp-win-x64.zip) · [SHA-256](https://github.com/RezSat/liveitup/releases/download/v0.1.9/LiveItUp-win-x64.sha256)
 
-Extract the ZIP to a writable folder, such as `%USERPROFILE%\Documents\LiveItUp`, and run `LiveItUp.exe`. Tested on Windows 10 x64 with standard Windows media components.
+Extract the ZIP to a writable folder, such as `%USERPROFILE%\Documents\LiveItUp`, and run `LiveItUp.exe`. The current version appears in the window title and the executable's Windows Properties → Details tab. Tested on Windows 10 x64 with standard Windows media components.
 
 1. Paste a public Pinterest video pin and click **Download**, or click **Import MP4** to add a local video.
 2. Select a video in the library. Use **Rotate 90 deg** if needed, then click **Set wallpaper**.
@@ -108,6 +108,8 @@ src/
   processes.hpp    Process inspection, cleanup and startup
   liveitup.svg     Logo artwork
   make-icon.ps1    Windows icon generation
+  version.hpp.in   Build version string
+  version.rc.in    Windows version resource
 docs/
   benchmarks.md    Hardware test results
 ```
@@ -116,7 +118,7 @@ docs/
 
 Development follows my [agent-skills](https://github.com/RezSat/agent-skills) collection, particularly [engineering-style](https://github.com/RezSat/agent-skills/blob/main/skills/rezsat/engineering-style/SKILL.md) and [engineering-delivery](https://github.com/RezSat/agent-skills/blob/main/skills/rezsat/engineering-delivery/SKILL.md). Changes are built on GitHub Actions and tested on the actual laptop where possible.
 
-WorkerW is an undocumented Explorer interface. Independent multi-monitor playback, seamless looping across all sources and battery-life measurements remain open work. The stable 0.1.8 release retains the 0.1.5 Direct3D playback engine, improves download selection, and excludes experimental renderers and cache preparation commands. The stable designation does not imply the active-memory target has been achieved.
+WorkerW is an undocumented Explorer interface. Independent multi-monitor playback, seamless looping across all sources and battery-life measurements remain open work. The stable 0.1.9 release retains the 0.1.5 Direct3D playback engine, improves download selection, and excludes experimental renderers and cache preparation commands. The stable designation does not imply the active-memory target has been achieved.
 
 ## License
 

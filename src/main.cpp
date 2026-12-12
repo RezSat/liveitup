@@ -1,4 +1,5 @@
 #include "player.hpp"
+#include "version.hpp"
 #include "media.hpp"
 #include "processes.hpp"
 #include <commctrl.h>
@@ -614,7 +615,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         RECT bounds{0,0,624,440};
         const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
         AdjustWindowRect(&bounds,style,TRUE);
-        app.window=CreateWindowW(wc.lpszClassName,L"LiveItUp",style,
+        app.window=CreateWindowW(wc.lpszClassName,L"LiveItUp — v" LIVEITUP_VERSION,style,
             CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
             nullptr,mainMenu(),instance,nullptr);
         if(!app.window) throw std::runtime_error("Cannot open window");
