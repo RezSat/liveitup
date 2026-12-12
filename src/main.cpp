@@ -568,6 +568,15 @@ int selfTest() {
         try { media::address(L"https://pinterest.com.evil.test/pin/123"); return 4; } catch(const std::runtime_error&) {}
         try { media::address(L"http://v1.pinimg.com/a.mp4"); return 5; } catch(const std::runtime_error&) {}
         try { media::address(L"https://v1.pinimg.com:444/a.mp4"); return 6; } catch(const std::runtime_error&) {}
+        const auto ranked=media::candidates(R"({"items":[{"id":"999","videos":{"video_list":{"large":{"url":"https://v1.pinimg.com/other_2160w.mp4","width":2160,"height":3840}}}},{"id":"123","videos":{"video_list":{"small":{"url":"https://v1.pinimg.com/a_360w.mp4","width":360,"height":640},"large":{"url":"https://v1.pinimg.com/b.mp4","width":1080,"height":1920},"middle":{"url":"https://v1.pinimg.com/c_720w.mp4","width":720,"height":1280},"hls":{"url":"https://v1.pinimg.com/a.m3u8","width":2160,"height":3840}}}}]})","123");
+        if(ranked.size()!=3 || ranked[0]!=L"https://v1.pinimg.com/b.mp4" || ranked[1]!=L"https://v1.pinimg.com/c_720w.mp4")return 30;
+        const auto hints=media::candidates(R"({"a":"https://v1.pinimg.com/videos/a_360w.mp4?x=1","b":"https://v1.pinimg.com/videos/related_2160w.mp4","c":"https://v1.pinimg.com/videos/a_720w.mp4","d":"https://v1.pinimg.com/videos/a_1080w.mp4"})");
+        if(hints.size()!=3 || hints[0]!=L"https://v1.pinimg.com/videos/a_1080w.mp4" || hints[2]!=L"https://v1.pinimg.com/videos/a_360w.mp4?x=1")return 31;
+        const auto grouped=media::candidates(R"({"videos":{"video_list":{"low":{"url":"https://v1.pinimg.com/low.mp4","width":360,"height":640},"high":{"url":"https://v1.pinimg.com/high.mp4","width":720,"height":1280}}},"other":"https://v1.pinimg.com/other_2160w.mp4"})");
+        if(grouped.size()!=2 || grouped[0]!=L"https://v1.pinimg.com/high.mp4")return 32;
+        if(media::pinId(L"https://www.pinterest.com/pin/example--123/?x=1")!="123")return 33;
+        const auto unknown=media::candidates(R"({"a":"https://v1.pinimg.com/unknown.mp4","b":"https://v1.pinimg.com/unrelated_1080w.mp4"})");
+        if(unknown.size()!=2 || unknown[0]!=L"https://v1.pinimg.com/unknown.mp4")return 34;
         return 0;
     } catch(...) { return 7; }
 }

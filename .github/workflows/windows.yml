@@ -81,3 +81,20 @@ jobs:
           The ZIP checksum is supplied alongside the download.
           EOF
           gh release create v0.1.5 LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$GITHUB_SHA" --latest --title "LiveItUp 0.1.5" --notes-file notes.md
+  quality_candidate:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LiveItUp-win-x64
+      - name: Publish importer candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view v0.1.8-rc.1 >/dev/null 2>&1; then exit 0; fi
+          gh release create v0.1.8-rc.1 LiveItUp-win-x64.zip LiveItUp-win-x64.sha256 --target "$GITHUB_SHA" --prerelease --title "LiveItUp 0.1.8 importer candidate" --notes "Ranks progressive MP4 variants by Pinterest dimensions or CDN filename hints. Pin-scoped selection where metadata is available. Windows self-tests passed; live pin verification pending. Renderer unchanged; stable 0.1.5 remains recommended."

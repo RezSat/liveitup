@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <string_view>
+#include <cstdint>
 
 namespace media {
 namespace fs = std::filesystem;
@@ -81,12 +83,201 @@ inline void replace(std::string& s, const std::string& from, const std::string& 
     }
 }
 
-inline std::vector<std::wstring> candidates(std::string html) {
+// Prefer a pin's own video_list. Page-wide URLs also include recommendations.
+using View = std::string_view;
+inline void skipSpace(View s, size_t& p) {
+    while (p<s.size() && (s[p]==' ' || s[p]=='\t' || s[p]=='\r' || s[p]=='\n')) ++p;
+}
+inline size_t quotedEnd(View s,size_t p) {
+    if(p>=s.size() || s[p]!='"') return View::npos;
+    for(++p;p<s.size();++p) {
+        if(s[p]=='\\') { if(++p>=s.size()) break; }
+        else if(s[p]=='"') return p+1;
+    }
+    return View::npos;
+}
+inline size_t valueEnd(View s,size_t p) {
+    skipSpace(s,p);
+    if(p>=s.size())return View::npos;
+    if(s[p]=='"')return quotedEnd(s,p);
+    if(s[p]!='{' && s[p]!='[') {
+        const auto start=p;
+        while(p<s.size() && s[p]!=',' && s[p]!='}' && s[p]!=']' &&
+              s[p]!=' ' && s[p]!='\t' && s[p]!='\r' && s[p]!='\n') ++p;
+        return p>start?p:View::npos;
+    }
+    char stack[128]{};
+    size_t depth=0;
+    for(;p<s.size();++p) {
+        if(s[p]=='"') {
+            const auto end=quotedEnd(s,p);
+            if(end==View::npos)return end;
+            p=end-1;
+        } else if(s[p]=='{' || s[p]=='[') {
+            if(depth==sizeof(stack))return View::npos;
+            stack[depth++]=s[p]=='{'?'}':']';
+        } else if(s[p]=='}' || s[p]==']') {
+            if(!depth || stack[--depth]!=s[p])return View::npos;
+            if(!depth)return p+1;
+        }
+    }
+    return View::npos;
+}
+struct Field { View key,value; };
+inline std::vector<Field> fields(View s) {
+    std::vector<Field> result;
+    size_t p=0;skipSpace(s,p);
+    if(p>=s.size()||s[p++]!='{')return {};
+    for(;;) {
+        skipSpace(s,p);
+        if(p>=s.size())return {};
+        if(s[p]=='}')return result;
+        const auto end=quotedEnd(s,p);
+        if(end==View::npos)return {};
+        const auto key=s.substr(p+1,end-p-2);
+        p=end;skipSpace(s,p);
+        if(p>=s.size()||s[p++]!=':')return {};
+        skipSpace(s,p);
+        const auto stop=valueEnd(s,p);
+        if(stop==View::npos)return {};
+        result.push_back({key,s.substr(p,stop-p)});
+        p=stop;skipSpace(s,p);
+        if(p>=s.size())return {};
+        if(s[p]=='}')return result;
+        if(s[p++]!=',')return {};
+    }
+}
+inline View field(const std::vector<Field>& fs,View key) {
+    for(const auto& f:fs)if(f.key==key)return f.value;
+    return {};
+}
+inline View unquote(View s) {
+    return s.size()>=2 && s.front()=='"' && s.back()=='"'?s.substr(1,s.size()-2):s;
+}
+inline unsigned dimension(View s) {
+    s=unquote(s);
+    if(s.empty()||s.size()>5)return 0;
+    unsigned n=0;
+    for(char c:s){if(c<'0'||c>'9')return 0;n=n*10+static_cast<unsigned>(c-'0');}
+    return n<=16384?n:0;
+}
+struct Variant { std::wstring url; unsigned width{},height{}; };
+inline std::vector<Variant> videoList(View s) {
+    std::vector<Variant> result;
+    for(const auto& entry:fields(s)) {
+        const auto f=fields(entry.value);
+        const auto u=wide(std::string(unquote(field(f,"url"))));
+        try {
+            if(!isMp4(address(u)))continue;
+            if(std::any_of(result.begin(),result.end(),[&](const Variant& v){return v.url==u;}))continue;
+            result.push_back({u,dimension(field(f,"width")),dimension(field(f,"height"))});
+        }catch(const std::runtime_error&){}
+    }
+    return result;
+}
+inline std::string pinId(const std::wstring& url) {
+    auto path=address(url).path;
+    const auto begin=path.find(L"/pin/");
+    if(begin==std::wstring::npos)return {};
+    path=path.substr(begin+5);
+    path=path.substr(0,path.find_first_of(L"/?#"));
+    const auto slug=path.rfind(L"--");
+    if(slug!=std::wstring::npos)path=path.substr(slug+2);
+    if(path.empty()||path.size()>24||!std::all_of(path.begin(),path.end(),[](wchar_t c){return c>=L'0'&&c<=L'9';}))return {};
+    return std::string(path.begin(),path.end());
+}
+inline std::vector<Variant> pinVariants(View s,View id,unsigned depth=0) {
+    if(depth>64||s.empty()||id.empty()||s.find(id)==View::npos||s.find("\"video_list\"")==View::npos)return {};
+    if(s.front()=='{') {
+        const auto f=fields(s);
+        if(unquote(field(f,"id"))==id) {
+            auto list=videoList(field(fields(field(f,"videos")),"video_list"));
+            if(!list.empty())return list;
+        }
+        for(const auto& e:f) {
+            auto list=pinVariants(e.value,id,depth+1);
+            if(!list.empty())return list;
+        }
+    }else if(s.front()=='[') {
+        size_t p=1;
+        while(p<s.size()) {
+            skipSpace(s,p);
+            if(p>=s.size()||s[p]==']')break;
+            const auto end=valueEnd(s,p);
+            if(end==View::npos)break;
+            auto list=pinVariants(s.substr(p,end-p),id,depth+1);
+            if(!list.empty())return list;
+            p=end;skipSpace(s,p);
+            if(p>=s.size()||s[p++]!=',')break;
+        }
+    }
+    return {};
+}
+inline std::vector<Variant> matchingPin(View page,View id) {
+    size_t p=0;skipSpace(page,p);
+    if(p<page.size()&&(page[p]=='{'||page[p]=='['))return pinVariants(page.substr(p),id);
+    p=0;
+    while((p=page.find("<script",p))!=View::npos) {
+        p=page.find('>',p);
+        if(p==View::npos)break;
+        ++p;skipSpace(page,p);
+        const auto end=page.find("</script",p);
+        if(end==View::npos)break;
+        if(p<end&&(page[p]=='{'||page[p]=='[')) {
+            auto list=pinVariants(page.substr(p,end-p),id);
+            if(!list.empty())return list;
+        }
+        p=end+8;
+    }
+    return {};
+}
+struct Hint { std::wstring family; unsigned quality{}; };
+inline Hint qualityHint(const std::wstring& url) {
+    auto a=address(url);
+    auto path=a.path.substr(0,a.path.find_first_of(L"?#"));
+    path.resize(path.size()-4); // validated MP4
+    const auto separator=path.find_last_of(L"_-");
+    unsigned n=0;
+    if(separator!=std::wstring::npos && separator+2<path.size() &&
+       (path.back()==L'w'||path.back()==L'p'||path.back()==L'h')) {
+        const auto token=path.substr(separator+1,path.size()-separator-2);
+        if(token.size()<=5) {
+            for(auto c:token) {
+                if(c<L'0'||c>L'9'){n=0;break;}
+                n=n*10+static_cast<unsigned>(c-L'0');
+            }
+            if(n>=100&&n<=16384)path.resize(separator);else n=0;
+        }
+    }
+    return {a.host+path,n};
+}
+inline std::vector<std::wstring> ranked(std::vector<Variant> variants) {
+    // Dimensions are stronger evidence than a CDN filename convention.
+    std::stable_sort(variants.begin(),variants.end(),[](const Variant& a,const Variant& b){
+        const auto area=[](const Variant& v)->uint64_t{
+            if(v.width&&v.height)return uint64_t(v.width)*v.height;
+            const auto n=qualityHint(v.url).quality;
+            return uint64_t(n)*n;
+        };
+        const bool ak=a.width&&a.height,bk=b.width&&b.height;
+        if(ak!=bk)return ak;
+        return area(a)>area(b);
+    });
+    std::vector<std::wstring> urls;
+    for(auto& v:variants)urls.push_back(std::move(v.url));
+    return urls;
+}
+
+inline std::vector<std::wstring> candidates(std::string html, const std::string& id = {}) {
     replace(html, R"(\/)", "/");
     replace(html, R"(\u002F)", "/");
     replace(html, R"(\u002f)", "/");
     replace(html, R"(\u0026)", "&");
     replace(html, "&amp;", "&");
+    if(!id.empty()) {
+        auto list=matchingPin(html,id);
+        if(!list.empty())return ranked(std::move(list));
+    }
     std::vector<std::wstring> urls;
     size_t pos = 0;
     while ((pos = html.find("https://", pos)) != std::string::npos) {
@@ -97,13 +288,36 @@ inline std::vector<std::wstring> candidates(std::string html) {
             if (isMp4(address(value)) && std::find(urls.begin(), urls.end(), value) == urls.end())
                 urls.push_back(value);
         } catch (const std::runtime_error&) { /* unrelated URL on the page */ }
-        if (urls.size() >= 24) break;
+        if (urls.size() >= 128) break;
     }
+    if(urls.empty())return urls;
+    // On pages without a recognizable pin object, retain the original first
+    // video's identity instead of promoting an unrelated recommended video.
+    size_t key=0;
+    while((key=html.find("\"video_list\"",key))!=std::string::npos) {
+        key+=12;size_t p=key;skipSpace(html,p);
+        if(p>=html.size()||html[p++]!=':')continue;
+        skipSpace(html,p);
+        const auto end=valueEnd(html,p);
+        if(end==View::npos)continue;
+        auto list=videoList(View(html).substr(p,end-p));
+        if(std::any_of(list.begin(),list.end(),[&](const Variant& v){return v.url==urls.front();}))
+            return ranked(std::move(list));
+        key=end;
+    }
+    const auto first=qualityHint(urls.front()).family;
+    std::vector<Variant> family;
+    for(const auto& url:urls)
+        if(qualityHint(url).family==first)family.push_back({url,0,0});
+    if(family.size()>1)return ranked(std::move(family));
+    // No evidence these URLs are variants; preserve the previous fallback order.
+    if(urls.size()>24)urls.resize(24);
     return urls;
 }
 
 inline void fetch(std::wstring url, size_t limit, const std::atomic_bool& cancel,
-                  const std::function<void(const char*, size_t)>& sink, const Progress& progress) {
+                  const std::function<void(const char*, size_t)>& sink, const Progress& progress,
+                  std::wstring* finalUrl = nullptr) {
     Internet session(WinHttpOpen(L"LiveItUp/0.1 (Windows desktop)", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     WinHttpSetTimeouts(session, 5000, 5000, 10000, 10000);
@@ -162,6 +376,7 @@ inline void fetch(std::wstring url, size_t limit, const std::atomic_bool& cancel
         }
         if (cancel) throw std::runtime_error("Cancelled");
         if (!total || (length && total != length)) throw std::runtime_error("Incomplete download");
+        if(finalUrl)*finalUrl=url;
         return;
     }
     throw std::runtime_error("Too many redirects");
@@ -191,8 +406,11 @@ inline void download(const std::wstring& url, const fs::path& dest,
     if (isMp4(address(url))) urls.push_back(url);
     else {
         std::string html;
-        fetch(url, maxPage, cancel, [&](const char* p, size_t n){html.append(p,n);}, [](unsigned){});
-        urls = candidates(std::move(html));
+        std::wstring finalUrl;
+        fetch(url, maxPage, cancel, [&](const char* p, size_t n){html.append(p,n);}, [](unsigned){}, &finalUrl);
+        auto id=pinId(finalUrl);
+        if(id.empty())id=pinId(url);
+        urls = candidates(std::move(html),id);
     }
     if (urls.empty()) throw std::runtime_error("No public MP4 found. Try a direct Pinterest MP4 link or import a local MP4.");
     const auto partial = fs::path(dest.wstring() + L".part");
