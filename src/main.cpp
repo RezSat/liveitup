@@ -1,4 +1,4 @@
-#include "cache_player.hpp"
+#include "player.hpp"
 #include "media.hpp"
 #include "processes.hpp"
 #include <commctrl.h>
@@ -18,30 +18,6 @@ enum { Link = 101, Download, Import, Library, Apply, Rotate, Remove, Stop, Batte
 constexpr UINT Tray = WM_APP + 1, Progress = WM_APP + 2, Complete = WM_APP + 3;
 constexpr UINT_PTR PolicyTimer = 1, FrameTimer = 2;
 
-class Playback {
-    std::unique_ptr<Player> gpu_;
-    std::unique_ptr<LeanPlayer> lean_;
-    std::unique_ptr<CachePlayer> cache_;
-public:
-    explicit Playback(bool lean, bool cached) {
-        if (cached) cache_ = std::make_unique<CachePlayer>();
-        else if (lean) lean_ = std::make_unique<LeanPlayer>();
-        else gpu_ = std::make_unique<Player>();
-    }
-    void open(HWND hwnd, const std::wstring& path) {
-        if (cache_) cache_->open(hwnd, path);
-        else if (lean_) lean_->open(hwnd, path); else gpu_->open(hwnd, path);
-    }
-    void setPaused(bool paused) {
-        if (cache_) cache_->setPaused(paused);
-        else if (lean_) lean_->setPaused(paused); else gpu_->setPaused(paused);
-    }
-    bool draw(unsigned rotation) {
-        if (cache_) return cache_->draw(rotation);
-        return lean_ ? lean_->draw(rotation) : gpu_->draw(rotation);
-    }
-};
-
 struct App {
     HWND window{}, wallpaper{}, worker{};
     HWND edit{}, list{}, bar{}, status{}, total{}, battery{};
@@ -49,8 +25,8 @@ struct App {
     HFONT font{};
     std::vector<fs::path> files;
     fs::path folder, settings, active;
-    std::unique_ptr<Playback> player;
-    bool lean{}, cacheMode{}, startupLaunch{};
+    std::unique_ptr<Player> player;
+    bool startupLaunch{};
     std::thread job;
     std::atomic_bool cancel{false};
     std::wstring jobError;
@@ -104,8 +80,6 @@ void refresh(const fs::path& select = {}) {
     for (size_t i = 0; i < app.files.size(); ++i) {
         const auto& p = app.files[i];
         auto bytes = media::allocated(p);
-        const auto cached = cache::pathFor(p);
-        if (fs::is_regular_file(cached) && !fs::is_symlink(cached)) bytes += media::allocated(cached);
         total += bytes;
         std::wstring row = (p == app.active ? L"[Active] " : L"") + p.stem().wstring() +
             L"   |   " + sizeText(bytes) + L"   |   " + std::to_wstring(rotationOf(p)*90) + L" deg";
@@ -254,7 +228,7 @@ void policy() {
         WS_CHILD | WS_CLIPSIBLINGS, 0, 0, screen.right, screen.bottom,
         app.worker, nullptr, app.instance, nullptr);
     if (!app.wallpaper) throw std::runtime_error("Could not create wallpaper window");
-    app.player = std::make_unique<Playback>(app.lean, app.cacheMode);
+    app.player = std::make_unique<Player>();
     app.player->open(app.wallpaper, app.active.wstring());
     SetTimer(app.window, FrameTimer, 16, nullptr);
     app.frameTimerRunning = true;
@@ -391,7 +365,6 @@ void command(int id) {
         if (MessageBoxW(app.window,L"Delete this downloaded video?",L"LiveItUp",MB_YESNO|MB_ICONQUESTION)!=IDYES) break;
         if (p==app.active) stop();
         if (!fs::remove(p)) throw std::runtime_error("File was not removed");
-        fs::remove(cache::pathFor(p));
         WritePrivateProfileStringW(L"Rotation",p.filename().c_str(),nullptr,app.settings.c_str());
         refresh();
         status(L"Wallpaper deleted.");
@@ -594,23 +567,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             }
             if (flag == L"--dell-cleanup") { LocalFree(argv); return processes::elevatedDellCleanup(); }
             app.startupLaunch = flag == L"--startup";
-            app.lean = flag == L"--lean";
-            app.cacheMode = flag == L"--cache";
+            if (!app.startupLaunch) { LocalFree(argv); return 2; }
         }
-        if (argc == 3 && wcscmp(argv[1], L"--prepare-cache") == 0) {
-            const fs::path source(argv[2]);
-            LocalFree(argv);
-            if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 8;
-            int code = 0;
-            try { cache::prepare(source); }
-            catch (const std::exception& error) {
-                std::ofstream log(source.wstring() + L".cache-error.txt", std::ios::trunc);
-                log << error.what() << '\n';
-                code = 9;
-            }
-            CoUninitialize();
-            return code;
-        }
+        if (argc > 2) { LocalFree(argv); return 2; }
         LocalFree(argv);
     }
     HANDLE mutex=CreateMutexW(nullptr,TRUE,L"Local\\LiveItUp.SingleInstance");
@@ -655,7 +614,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         RECT bounds{0,0,624,440};
         const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
         AdjustWindowRect(&bounds,style,TRUE);
-        app.window=CreateWindowW(wc.lpszClassName,app.cacheMode ? L"LiveItUp - cache experiment" : app.lean ? L"LiveItUp - low-memory experiment" : L"LiveItUp",style,
+        app.window=CreateWindowW(wc.lpszClassName,L"LiveItUp",style,
             CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
             nullptr,mainMenu(),instance,nullptr);
         if(!app.window) throw std::runtime_error("Cannot open window");
